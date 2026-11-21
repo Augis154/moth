@@ -179,6 +179,7 @@ typedef struct {
   AstExpr *callee;
   AstExpr **args;
   uint32_t arg_count;
+  Symbol *symbol; // Filled in by sema
 } AstExprCall;
 
 typedef struct {
@@ -345,6 +346,8 @@ typedef struct {
 
   bool is_extern;
   bool is_variadic;
+
+  AstType *owner; // NULL if not a method
 
   Symbol *symbol; // Filled in by sema
 } AstDeclFunction;

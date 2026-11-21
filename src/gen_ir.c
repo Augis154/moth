@@ -813,10 +813,10 @@ static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
   IrReg *args = NULL;
   uint32_t arg_count = call_expr->arg_count;
 
-  AstExpr *callee_expr = call_expr->callee;
-  assert(callee_expr->expr_identifier.symbol && "emit_expr_call: sema did not resolve the callee");
+  Symbol *callee_sym = call_expr->symbol;
+  assert(callee_sym && "emit_expr_call: sema did not resolve the callee");
 
-  const TypeFunction *func_type = &callee_expr->expr_identifier.symbol->type->function;
+  const TypeFunction *func_type = &callee_sym->type->function;
 
   if (arg_count > 0) {
     args = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * arg_count);
@@ -836,7 +836,7 @@ static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
                 IR_OP_CALL,
                 .res = result,
                 .call = {
-                  .callee = callee_expr->expr_identifier.name,
+                  .callee = callee_sym->name,
                   .args = args,
                   .arg_count = arg_count,
                   .is_variadic = func_type->is_variadic,
@@ -1270,7 +1270,7 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
   Type *return_type = func_decl->symbol->type->function.return_type;
 
   IrFunction new_func = {
-    .name = func_decl->name,
+    .name = func_decl->symbol->name,
     .return_type = get_ir_type(ctx, return_type),
     .params = NULL,
     .param_count = func_decl->param_count,

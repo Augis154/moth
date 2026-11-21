@@ -118,6 +118,10 @@ bool type_has_storage(Type *type) {
   return type == type_error || type->size > 0;
 }
 
+bool type_can_have_methods(Type *type) {
+  return type_is_struct(type) || ((type_is_numeric(type) || type_is_bool(type)) && !type_is_internal(type));
+}
+
 const char *type_display_name(Type *type) {
   switch (type->kind) {
   case TYPE_KIND_UNTYPED_INT:

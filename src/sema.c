@@ -115,6 +115,30 @@ static Symbol *scope_lookup_type_name(SemaContext *ctx, const char *name) {
   return sym && symbol_names_type(sym) ? sym : NULL;
 }
 
+// Interns `Owner.name`, the name a method is declared under; no source identifier contains a '.'.
+static const char *mangle_name(SemaContext *ctx, Type *owner_type, const char *name) {
+  const char *owner_name = type_display_name(owner_type);
+  size_t length = strlen(owner_name) + 1 + strlen(name) + 1;
+
+  ArenaMark mark = arena_mark(&ctx->comp_unit->arena);
+
+  char *mangled = arena_alloc(&ctx->comp_unit->arena, length);
+  snprintf(mangled, length, "%s.%s", owner_name, name);
+
+  const char *interned = st_intern(&ctx->comp_unit->intern_table, mangled);
+
+  arena_rollback(&ctx->comp_unit->arena, mark);
+  return interned;
+}
+
+// Finds the method `name` of `owner_type`; methods are global, so locals are not searched.
+static Symbol *scope_lookup_method(SemaContext *ctx, Type *owner_type, const char *name) {
+  assert(owner_type && "scope_lookup_method: owner_type is NULL");
+  assert(name && "scope_lookup_method: name is NULL");
+
+  return st_get(&ctx->comp_unit->symbol_table, mangle_name(ctx, owner_type, name));
+}
+
 // Declares `name` in the current scope; returns NULL if it is already declared there. Every name that reaches sema
 // is interned: the parser interns identifiers, and `sema_init_builtins` the builtin type names.
 static Symbol *scope_insert(SemaContext *ctx, const char *name, SymbolKind kind, Type *type, SourceLoc loc) {
@@ -181,6 +205,11 @@ static Symbol *sema_declare_local(SemaContext *ctx, const char *name, Type *type
 static Type *sema_require_storage(SemaContext *ctx, SourceLoc loc, const char *what, const char *name, Type *type) {
   if (type_has_storage(type)) {
     return type;
+  }
+
+  if (type->kind == TYPE_KIND_FUNCTION) {
+    sema_error(ctx, loc, "'%s' is a function, not a value (did you mean to call it?)", type_display_name(type));
+    return type_error;
   }
 
   sema_error(ctx, loc, "Cannot declare %s '%s' of type '%s'", what, name, type_display_name(type));
@@ -1100,9 +1129,39 @@ static Type *sema_expr_slice(SemaContext *ctx, AstExpr *expr) {
   return type_slice_of(ctx->comp_unit, type_elem(target_type));
 }
 
+// The type symbol that `expr` names, or NULL if it is not a type name.
+static Symbol *sema_named_type_sym(SemaContext *ctx, AstExpr *expr) {
+  if (expr->kind != AST_EXPR_IDENTIFIER) return NULL;
+
+  Symbol *sym = scope_lookup(ctx, expr->expr_identifier.name);
+  return sym && sym->kind == SYMBOL_TYPE ? sym : NULL;
+}
+
+// Finds the method `name` of `owner_type`, or reports at `loc` that there is none.
+static Symbol *sema_find_method(SemaContext *ctx, SourceLoc loc, Type *owner_type, const char *name) {
+  Symbol *method_sym = scope_lookup_method(ctx, owner_type, name);
+  if (!method_sym) {
+    sema_error(ctx, loc, "Type '%s' has no method named '%s'", type_display_name(owner_type), name);
+  }
+
+  return method_sym;
+}
+
 // Types `object.member`. The length of an array is a constant, so `xs.len` becomes an integer literal.
 static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   AstExprMember *member_expr = &expr->expr_member;
+
+  // `Type.method` is only valid as the callee of a call, which `sema_call_target` resolves
+  Symbol *type_sym = sema_named_type_sym(ctx, member_expr->object);
+  if (type_sym) {
+    Symbol *method_sym = sema_find_method(ctx, expr->loc, type_sym->type, member_expr->member);
+
+    if (method_sym) {
+      sema_error(ctx, expr->loc, "'%s' is a function, not a value (did you mean to call it?)", method_sym->name);
+    }
+
+    return type_error;
+  }
 
   Type *object_type = sema_expr(ctx, member_expr->object);
   if (object_type == type_error) {
@@ -1188,53 +1247,72 @@ static Type *variadic_promoted_type(Type *type) {
   UNREACHABLE("variadic_promoted_type: unhandled type kind");
 }
 
-// Types a call: the callee must be a function and each argument converts to its parameter type. The extra arguments of
-// a variadic callee are promoted as in C.
-static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
-  AstExprCall *call_expr = &expr->expr_call;
+// Finds the function a call names: a function or a method `Type.name`. Reports an error and returns NULL if none.
+static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr) {
+  AstExpr *callee = expr->expr_call.callee;
 
-  AstExpr *callee = call_expr->callee;
+  if (callee->kind == AST_EXPR_MEMBER) {
+    Symbol *type_sym = sema_named_type_sym(ctx, callee->expr_member.object);
+
+    if (type_sym) {
+      return sema_find_method(ctx, callee->loc, type_sym->type, callee->expr_member.member);
+    }
+
+    // Instance calls, `object.method()`, will be resolved here
+    Type *callee_type = sema_expr(ctx, callee);
+    if (callee_type != type_error) {
+      sema_error(ctx, expr->loc, "Cannot call non-function type '%s'", type_display_name(callee_type));
+    }
+
+    return NULL;
+  }
 
   if (callee->kind != AST_EXPR_IDENTIFIER) {
     sema_error(ctx, expr->loc, "Function calls must be made to identifiers");
-    sema_call_args(ctx, expr);
-    return type_error;
+    return NULL;
   }
 
-  Symbol *func_sym = scope_lookup(ctx, callee->expr_identifier.name);
+  const char *callee_name = callee->expr_identifier.name;
+  Symbol *func_sym = scope_lookup(ctx, callee_name);
 
   if (!func_sym) {
-    sema_error(ctx, expr->loc, "Undefined function '%s'", callee->expr_identifier.name);
-    sema_call_args(ctx, expr);
-    return type_error;
+    sema_error(ctx, expr->loc, "Undefined function '%s'", callee_name);
+    return NULL;
   }
 
   // A name whose declaration failed is declared as the error type, and was reported already
-  if (func_sym->kind == SYMBOL_LOCAL_VAR && func_sym->type == type_error) {
-    sema_call_args(ctx, expr);
-    return type_error;
-  }
+  if (func_sym->kind == SYMBOL_LOCAL_VAR && func_sym->type == type_error) return NULL;
 
   if (func_sym->kind != SYMBOL_FUNCTION) {
     const char *what = func_sym->kind == SYMBOL_TYPE ? "a type" : "a variable";
 
     if (func_sym->loc.line == 0) {
-      sema_error(ctx, expr->loc, "'%s' is a builtin type, not a function", callee->expr_identifier.name);
+      sema_error(ctx, expr->loc, "'%s' is a builtin type, not a function", callee_name);
     } else {
-      sema_error(ctx,
-                 expr->loc,
-                 "'%s' is %s (declared at line %u), not a function",
-                 callee->expr_identifier.name,
-                 what,
-                 func_sym->loc.line);
+      sema_error(
+        ctx, expr->loc, "'%s' is %s (declared at line %u), not a function", callee_name, what, func_sym->loc.line);
     }
 
+    return NULL;
+  }
+
+  return func_sym;
+}
+
+// Types a call: the callee must be a function and each argument converts to its parameter type. The extra arguments of
+// a variadic callee are promoted as in C.
+static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
+  AstExprCall *call_expr = &expr->expr_call;
+
+  Symbol *func_sym = sema_call_target(ctx, expr);
+  if (!func_sym) {
     sema_call_args(ctx, expr);
     return type_error;
   }
 
-  callee->expr_identifier.symbol = func_sym;
+  call_expr->symbol = func_sym;
 
+  const char *callee_name = func_sym->name;
   TypeFunction *func_type = &func_sym->type->function;
 
   bool is_variadic = func_type->is_variadic;
@@ -1245,7 +1323,7 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
     sema_error(ctx,
                expr->loc,
                "Function '%s' expects %s%u arguments, but %u were provided",
-               callee->expr_identifier.name,
+               callee_name,
                is_variadic ? "at least " : "",
                fixed_count,
                arg_count);
@@ -1270,7 +1348,7 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
                  arg_expr->loc,
                  "Argument %u of function '%s' expects type '%s', but got '%s'",
                  i + 1,
-                 callee->expr_identifier.name,
+                 callee_name,
                  type_display_name(expected_type),
                  type_display_name(arg_type));
       args_ok = false;
@@ -2063,17 +2141,40 @@ static void sema_declare_struct(SemaContext *ctx, AstDecl *decl) {
   struct_decl->symbol = sema_declare(ctx, decl, struct_decl->name, SYMBOL_TYPE, struct_type);
 }
 
-// Declares a function with an empty type, which `sema_resolve_function` fills in.
+// Declares a function with an empty type, which `sema_resolve_function` fills in. A method is declared under its
+// mangled name; one with an invalid owner gets a symbol that is not added to the scope.
 static void sema_declare_function(SemaContext *ctx, AstDecl *decl) {
   AstDeclFunction *func_decl = &decl->decl_function;
+
+  const char *name = func_decl->name;
+  bool owner_ok = true;
+
+  if (func_decl->owner) {
+    Type *owner_type = sema_type(ctx, func_decl->owner);
+
+    if (type_can_have_methods(owner_type)) {
+      name = mangle_name(ctx, owner_type, func_decl->name);
+    } else {
+      if (owner_type && owner_type != type_error) {
+        sema_error(
+          ctx, decl->loc, "Cannot declare method '%s' on type '%s'", func_decl->name, type_display_name(owner_type));
+      }
+      owner_ok = false;
+    }
+  }
 
   Type *func_type = arena_alloc(&ctx->comp_unit->arena, sizeof(Type));
   *func_type = (Type){
     .kind = TYPE_KIND_FUNCTION,
-    .name = func_decl->name,
+    .name = name,
   };
 
-  func_decl->symbol = sema_declare(ctx, decl, func_decl->name, SYMBOL_FUNCTION, func_type);
+  if (owner_ok) {
+    func_decl->symbol = sema_declare(ctx, decl, name, SYMBOL_FUNCTION, func_type);
+  } else {
+    func_decl->symbol = symbol_new(ctx, name, SYMBOL_FUNCTION, func_type, decl->loc);
+    func_decl->symbol->decl = decl;
+  }
 }
 
 static void sema_declare_decl(SemaContext *ctx, AstDecl *decl) {
@@ -2155,16 +2256,11 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   uint32_t total_size = align_to(current_offset, max_align);
   total_size = total_size > 0 || fields_ok ? total_size : 1;
 
-  *sym->type = (Type){
-    .kind = TYPE_KIND_STRUCT,
-    .name = struct_decl->name,
-    .size = total_size,
-    .alignment = max_align,
-    .structure =
-      {
-        .fields = fields,
-        .field_count = field_count,
-      },
+  sym->type->size = total_size;
+  sym->type->alignment = max_align;
+  sym->type->structure = (TypeStruct){
+    .fields = fields,
+    .field_count = field_count,
   };
 }
 
@@ -2181,16 +2277,11 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
     param_types[i] = sema_require_storage(ctx, param->loc, "parameter", param->name, sema_type(ctx, param->type));
   }
 
-  *sym->type = (Type){
-    .kind = TYPE_KIND_FUNCTION,
-    .name = func_decl->name,
-    .function =
-      {
-        .return_type = return_type,
-        .param_types = param_types,
-        .param_count = func_decl->param_count,
-        .is_variadic = func_decl->is_variadic,
-      },
+  sym->type->function = (TypeFunction){
+    .return_type = return_type,
+    .param_types = param_types,
+    .param_count = func_decl->param_count,
+    .is_variadic = func_decl->is_variadic,
   };
 }
 
@@ -2463,8 +2554,17 @@ static Symbol *decl_symbol(const AstDecl *decl) {
 
 // Runs the three stages over all declarations: declare, resolve and check.
 void sema_program(SemaContext *ctx, AstProgram *program) {
+  // Structs are declared first, so that the owner type of a method exists
   for (uint32_t i = 0; i < program->decl_count; i++) {
-    sema_declare_decl(ctx, program->decls[i]);
+    if (program->decls[i]->kind == AST_DECL_STRUCT) {
+      sema_declare_decl(ctx, program->decls[i]);
+    }
+  }
+
+  for (uint32_t i = 0; i < program->decl_count; i++) {
+    if (program->decls[i]->kind != AST_DECL_STRUCT) {
+      sema_declare_decl(ctx, program->decls[i]);
+    }
   }
 
   for (uint32_t i = 0; i < program->decl_count; i++) {

@@ -1407,16 +1407,30 @@ static AstDecl *parse_decl_struct(Parser *parser) {
   return decl;
 }
 
-// [ 'extern' ] 'fn' IDENT '(' [ param { ',' param } [ ',' '...' | ',' ] ] ')' [ ':' type ] ( block | ';' )
-// The ';' form and the '...' parameter are only for 'extern', whose keyword parse_decl_extern has consumed.
+// [ 'extern' ] 'fn' [ IDENT '.' ] IDENT '(' [ param { ',' param } [ ',' '...' | ',' ] ] ')' [ ':' type ] body
+// body := block | ';'. IDENT '.' is the owner type of a method; the ';' form and '...' are only for 'extern'.
 static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
   SourceLoc start_loc = parser->current.loc;
 
   expect(parser, TOKEN_FN);
-  consume(parser, TOKEN_IDENT, "Expected function name after 'fn'.");
+
+  AstType *owner_ast_type = NULL;
+
+  if (check(parser, TOKEN_IDENT) && check_next(parser, TOKEN_DOT)) {
+    owner_ast_type = parse_type(parser);
+    expect(parser, TOKEN_DOT);
+  }
+
+  consume(
+    parser, TOKEN_IDENT, owner_ast_type ? "Expected method name after '.'." : "Expected function name after 'fn'.");
 
   const char *func_name = parse_identifier_name(parser, parser->previous);
   if (!func_name) return NULL;
+
+  if (owner_ast_type && is_extern) {
+    error_at(parser, parser->previous, "Extern methods are not supported.");
+    return NULL;
+  }
 
   consume(parser, TOKEN_LPAREN, "Expected '(' after function name.");
 
@@ -1497,6 +1511,8 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
 
   decl->decl_function.is_extern = is_extern;
   decl->decl_function.is_variadic = is_variadic;
+
+  decl->decl_function.owner = owner_ast_type;
 
   return decl;
 }
