@@ -1247,30 +1247,22 @@ static Type *variadic_promoted_type(Type *type) {
   UNREACHABLE("variadic_promoted_type: unhandled type kind");
 }
 
-// Finds the function a call names: a function or a method `Type.name`. Reports an error and returns NULL if none.
-static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr) {
+// Wraps `object` in `&object` or `object.*` and types it; returns NULL after reporting an error.
+static AstExpr *sema_wrap_receiver(SemaContext *ctx, AstExpr *object, AstExprKind kind) {
+  AstExpr *wrapper = ast_expr_new(&ctx->comp_unit->arena, kind, object->loc);
+
+  if (kind == AST_EXPR_ADDR_OF) {
+    wrapper->expr_addr_of.operand = object;
+  } else {
+    wrapper->expr_deref.operand = object;
+  }
+
+  return sema_expr(ctx, wrapper) == type_error ? NULL : wrapper;
+}
+
+// Resolves the callee of a plain call `name(...)`. Reports an error and returns NULL if it is not a function.
+static Symbol *sema_call_function(SemaContext *ctx, AstExpr *expr) {
   AstExpr *callee = expr->expr_call.callee;
-
-  if (callee->kind == AST_EXPR_MEMBER) {
-    Symbol *type_sym = sema_named_type_sym(ctx, callee->expr_member.object);
-
-    if (type_sym) {
-      return sema_find_method(ctx, callee->loc, type_sym->type, callee->expr_member.member);
-    }
-
-    // Instance calls, `object.method()`, will be resolved here
-    Type *callee_type = sema_expr(ctx, callee);
-    if (callee_type != type_error) {
-      sema_error(ctx, expr->loc, "Cannot call non-function type '%s'", type_display_name(callee_type));
-    }
-
-    return NULL;
-  }
-
-  if (callee->kind != AST_EXPR_IDENTIFIER) {
-    sema_error(ctx, expr->loc, "Function calls must be made to identifiers");
-    return NULL;
-  }
 
   const char *callee_name = callee->expr_identifier.name;
   Symbol *func_sym = scope_lookup(ctx, callee_name);
@@ -1299,6 +1291,90 @@ static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr) {
   return func_sym;
 }
 
+// Resolves the callee of a static method call `Type.name(...)`; `type_sym` is the type the callee names.
+static Symbol *sema_call_static_method(SemaContext *ctx, AstExpr *expr, Symbol *type_sym) {
+  AstExpr *callee = expr->expr_call.callee;
+
+  return sema_find_method(ctx, callee->loc, type_sym->type, callee->expr_member.member);
+}
+
+// Resolves the callee of an instance method call `object.name(...)` and sets the receiver of the call: the object, or
+// `&object` or `object.*` when the method takes a pointer to it or the object is a pointer.
+static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr) {
+  AstExpr *callee = expr->expr_call.callee;
+  AstExpr *object = callee->expr_member.object;
+
+  Type *object_type = sema_expr(ctx, object);
+  if (object_type == type_error) {
+    return NULL;
+  }
+
+  Type *owner_type = type_is_pointer(object_type) ? object_type->pointer.base_type : object_type;
+
+  Symbol *method_sym = sema_find_method(ctx, callee->loc, owner_type, callee->expr_member.member);
+  if (!method_sym) {
+    return NULL;
+  }
+
+  TypeFunction *func_type = &method_sym->type->function;
+
+  if (func_type->param_count == 0) {
+    sema_error(ctx,
+               callee->loc,
+               "Method '%s' of '%s' does not have a receiver parameter",
+               method_sym->name,
+               type_display_name(owner_type));
+    return NULL;
+  }
+
+  Type *first_param_type = func_type->param_types[0];
+  AstExpr *receiver = NULL;
+
+  if (type_equals(first_param_type, object_type)) {
+    receiver = object;
+  } else if (type_is_pointer(first_param_type) && type_equals(first_param_type->pointer.base_type, object_type)) {
+    receiver = sema_wrap_receiver(ctx, object, AST_EXPR_ADDR_OF);
+    if (!receiver) return NULL;
+  } else if (type_is_pointer(object_type) && type_equals(object_type->pointer.base_type, first_param_type)) {
+    receiver = sema_wrap_receiver(ctx, object, AST_EXPR_DEREF);
+    if (!receiver) return NULL;
+  } else {
+    sema_error(ctx,
+               callee->loc,
+               "Method '%s' of '%s' has receiver parameter of type '%s', but called on '%s'",
+               method_sym->name,
+               type_display_name(owner_type),
+               type_display_name(first_param_type),
+               type_display_name(object_type));
+    return NULL;
+  }
+
+  expr->expr_call.receiver = receiver;
+
+  return method_sym;
+}
+
+// Finds the function a call names: a plain function, a static method `Type.name` or an instance method `object.name`.
+// Reports an error and returns NULL if there is none.
+static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr) {
+  AstExpr *callee = expr->expr_call.callee;
+
+  switch (callee->kind) {
+  case AST_EXPR_IDENTIFIER:
+    return sema_call_function(ctx, expr);
+
+  case AST_EXPR_MEMBER: {
+    Symbol *type_sym = sema_named_type_sym(ctx, callee->expr_member.object);
+
+    return type_sym ? sema_call_static_method(ctx, expr, type_sym) : sema_call_instance_method(ctx, expr);
+  }
+
+  default:
+    sema_error(ctx, expr->loc, "Function calls must be made to identifiers");
+    return NULL;
+  }
+}
+
 // Types a call: the callee must be a function and each argument converts to its parameter type. The extra arguments of
 // a variadic callee are promoted as in C.
 static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
@@ -1314,9 +1390,12 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
 
   const char *callee_name = func_sym->name;
   TypeFunction *func_type = &func_sym->type->function;
-
   bool is_variadic = func_type->is_variadic;
-  uint32_t fixed_count = func_type->param_count;
+
+  uint32_t param_offset = call_expr->receiver ? 1 : 0;
+  assert(func_type->param_count >= param_offset && "sema_expr_call: a receiver needs a first parameter");
+
+  uint32_t fixed_count = func_type->param_count - param_offset;
   uint32_t arg_count = call_expr->arg_count;
 
   if (is_variadic ? arg_count < fixed_count : arg_count != fixed_count) {
@@ -1335,7 +1414,7 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
 
   for (uint32_t i = 0; i < fixed_count; i++) {
     AstExpr *arg_expr = call_expr->args[i];
-    Type *expected_type = func_type->param_types[i];
+    Type *expected_type = func_type->param_types[i + param_offset];
     Type *arg_type = sema_expr_hint(ctx, arg_expr, expected_type);
 
     if (arg_type == type_error) {

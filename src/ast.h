@@ -179,7 +179,8 @@ typedef struct {
   AstExpr *callee;
   AstExpr **args;
   uint32_t arg_count;
-  Symbol *symbol; // Filled in by sema
+  Symbol *symbol;    // Filled in by sema
+  AstExpr *receiver; // Filled in by sema for method calls
 } AstExprCall;
 
 typedef struct {

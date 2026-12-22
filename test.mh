@@ -9,6 +9,9 @@ fn Point.new(x: i32, y: f32): Point {
   return Point.{ x, y };
 }
 
+fn Point.print(self: Point) {
+  printf("Point: %d, %f\n".ptr, self.x, self.y);
+}
 
 fn main(): i64 {
   var str: []u8 = "Hello, World!";
@@ -19,9 +22,9 @@ fn main(): i64 {
   var p2 = Point.{ 5, 12.34 };
   var p3 = Point.new(7, 8.9);
 
-  printf("Point 1: %d, %f\n".ptr, p1.x, p1.y);
-  printf("Point 2: %d, %f\n".ptr, p2.x, p2.y);
-  printf("Point 3: %d, %f\n".ptr, p3.x, p3.y);
+  p1.print();
+  p2.print();
+  p3.print();
 
   return 0;
 }
