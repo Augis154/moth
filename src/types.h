@@ -71,6 +71,7 @@ typedef struct {
   Type **param_types;
 
   uint32_t param_count;
+  uint32_t required_count;
   bool is_variadic;
 } TypeFunction;
 

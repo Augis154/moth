@@ -315,9 +315,10 @@ typedef enum {
 } AstDeclKind;
 
 typedef struct {
+  SourceLoc loc;
   const char *name;
   AstType *type;
-  SourceLoc loc;
+  AstExpr *default_value;
 } AstStructField;
 
 typedef struct {
@@ -333,6 +334,7 @@ typedef struct {
   SourceLoc loc;
   const char *name;
   AstType *type;
+  AstExpr *default_value;
   Symbol *symbol; // Filled in by sema
 } AstParam;
 

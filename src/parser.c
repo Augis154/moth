@@ -1331,9 +1331,10 @@ AstStmt *parse_stmt(Parser *parser) {
 
 // Declaration parsing functions
 
-// IDENT ':' type  -- the shape of a parameter and of a struct field; `what` names it in errors. Returns false after
-// reporting an error.
-static bool parse_typed_name(Parser *parser, const char *what, const char **name, AstType **ast_type) {
+// IDENT ':' type [ '=' expression ]  -- the shape of a parameter and of a struct field; `what` names it in errors.
+// Returns false after reporting an error.
+static bool parse_typed_name(Parser *parser, const char *what, const char **name, AstType **ast_type,
+                             AstExpr **default_value) {
   if (!match(parser, TOKEN_IDENT)) {
     error_at(parser, parser->current, "Expected %s name.", what);
     return false;
@@ -1348,11 +1349,19 @@ static bool parse_typed_name(Parser *parser, const char *what, const char **name
   }
 
   *ast_type = parse_type(parser);
+  if (!*ast_type) return false;
 
-  return *ast_type != NULL;
+  *default_value = NULL;
+
+  if (match(parser, TOKEN_ASSIGN)) {
+    *default_value = parse_expr(parser);
+    if (!*default_value) return false;
+  }
+
+  return true;
 }
 
-// 'struct' IDENT '{' [ field { ',' field } [ ',' ] ] '}'  where field := IDENT ':' type
+// 'struct' IDENT '{' [ field { ',' field } [ ',' ] ] '}'  where field := IDENT ':' type [ '=' expression ]
 static AstDecl *parse_decl_struct(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
@@ -1373,13 +1382,15 @@ static AstDecl *parse_decl_struct(Parser *parser) {
 
     const char *field_name;
     AstType *field_ast_type;
-    bool field_ok = parse_typed_name(parser, "field", &field_name, &field_ast_type);
+    AstExpr *field_default_value;
+    bool field_ok = parse_typed_name(parser, "field", &field_name, &field_ast_type, &field_default_value);
 
     if (list_element_ok(parser, field_ok)) {
       AstStructField field = {
         .name = field_name,
         .type = field_ast_type,
         .loc = field_loc,
+        .default_value = field_default_value,
       };
       da_append(fields, field);
     } else {
@@ -1408,7 +1419,7 @@ static AstDecl *parse_decl_struct(Parser *parser) {
 }
 
 // [ 'extern' ] 'fn' [ IDENT '.' ] IDENT '(' [ param { ',' param } [ ',' '...' | ',' ] ] ')' [ ':' type ] body
-// body := block | ';'. IDENT '.' is the owner type of a method; the ';' form and '...' are only for 'extern'.
+// param := IDENT ':' type [ '=' expression ]; body := block | ';'. IDENT '.' is a method; ';', '...' are extern.
 static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
   SourceLoc start_loc = parser->current.loc;
 
@@ -1457,13 +1468,15 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
 
     const char *param_name;
     AstType *param_ast_type;
-    bool param_ok = parse_typed_name(parser, "parameter", &param_name, &param_ast_type);
+    AstExpr *param_default_value;
+    bool param_ok = parse_typed_name(parser, "parameter", &param_name, &param_ast_type, &param_default_value);
 
     if (list_element_ok(parser, param_ok)) {
       AstParam param = {
         .name = param_name,
         .type = param_ast_type,
         .loc = param_loc,
+        .default_value = param_default_value,
       };
       da_append(params, param);
     } else {

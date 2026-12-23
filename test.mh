@@ -5,7 +5,7 @@ struct Point {
   y: f32,
 }
 
-fn Point.new(x: i32, y: f32): Point {
+fn Point.new(x: i32 = 10, y: f32 = 5.4): Point {
   return Point.{ x, y };
 }
 
@@ -20,7 +20,7 @@ fn main(): i64 {
 
   var p1: Point = .{ x: 10, y: 20.5 };
   var p2 = Point.{ 5, 12.34 };
-  var p3 = Point.new(7, 8.9);
+  var p3 = Point.new(7);
 
   p1.print();
   p2.print();

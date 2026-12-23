@@ -440,12 +440,19 @@ static void sema_fold_constant(AstExpr *expr) {
   case AST_EXPR_UNARY: {
     const AstExpr *operand_expr = expr->expr_unary.operand;
 
-    // Negating an integer literal flips its sign, so it also covers 2^63, which no int64 holds
-    if (expr->expr_unary.op == UNOP_NEGATE && operand_expr->kind == AST_EXPR_LITERAL &&
-        operand_expr->expr_literal.kind == AST_LITERAL_INT) {
+    // Negating a numeric literal flips its sign, which for integers also covers 2^63, which no int64 holds
+    if (expr->expr_unary.op == UNOP_NEGATE && operand_expr->kind == AST_EXPR_LITERAL) {
       literal = operand_expr->expr_literal;
-      literal.int_value.negative = !literal.int_value.negative && literal.int_value.magnitude != 0;
-      break;
+
+      if (literal.kind == AST_LITERAL_FLOAT) {
+        literal.float_value = -literal.float_value;
+        break;
+      }
+
+      if (literal.kind == AST_LITERAL_INT) {
+        literal.int_value.negative = !literal.int_value.negative && literal.int_value.magnitude != 0;
+        break;
+      }
     }
 
     int64_t operand;
@@ -1392,29 +1399,39 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
   TypeFunction *func_type = &func_sym->type->function;
   bool is_variadic = func_type->is_variadic;
 
-  uint32_t param_offset = call_expr->receiver ? 1 : 0;
-  assert(func_type->param_count >= param_offset && "sema_expr_call: a receiver needs a first parameter");
+  // The receiver fills the first parameter, so the written arguments are matched against the ones after it
+  uint32_t receiver_count = call_expr->receiver ? 1 : 0;
+  assert(func_type->param_count >= receiver_count && "sema_expr_call: a receiver needs a first parameter");
 
-  uint32_t fixed_count = func_type->param_count - param_offset;
+  Type **param_types = func_type->param_types + receiver_count;
+  uint32_t param_count = func_type->param_count - receiver_count;
+  uint32_t required_count = func_type->required_count > receiver_count ? func_type->required_count - receiver_count : 0;
   uint32_t arg_count = call_expr->arg_count;
 
-  if (is_variadic ? arg_count < fixed_count : arg_count != fixed_count) {
+  bool too_few = arg_count < required_count;
+  bool too_many = !is_variadic && arg_count > param_count;
+
+  if (too_few || too_many) {
+    bool exact = !is_variadic && required_count == param_count;
+    const char *bound = exact ? "" : too_few ? "at least " : "at most ";
+
     sema_error(ctx,
                expr->loc,
                "Function '%s' expects %s%u arguments, but %u were provided",
                callee_name,
-               is_variadic ? "at least " : "",
-               fixed_count,
+               bound,
+               too_few ? required_count : param_count,
                arg_count);
+
     sema_call_args(ctx, expr);
     return type_error;
   }
 
   bool args_ok = true;
 
-  for (uint32_t i = 0; i < fixed_count; i++) {
+  for (uint32_t i = 0; i < arg_count && i < param_count; i++) {
     AstExpr *arg_expr = call_expr->args[i];
-    Type *expected_type = func_type->param_types[i + param_offset];
+    Type *expected_type = param_types[i];
     Type *arg_type = sema_expr_hint(ctx, arg_expr, expected_type);
 
     if (arg_type == type_error) {
@@ -1437,7 +1454,7 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
     sema_coerce(ctx, &call_expr->args[i], expected_type);
   }
 
-  for (uint32_t i = fixed_count; i < arg_count; i++) {
+  for (uint32_t i = param_count; i < arg_count; i++) {
     AstExpr *arg_expr = call_expr->args[i];
     Type *arg_type = sema_expr(ctx, arg_expr);
 
@@ -1926,7 +1943,7 @@ Type *sema_expr(SemaContext *ctx, AstExpr *expr) {
 
   sema_set_expr_type(ctx, expr, result_type);
 
-  if (result_type == type_untyped_int) {
+  if (result_type == type_untyped_int || result_type == type_untyped_float) {
     sema_fold_constant(expr);
   }
 
@@ -2351,15 +2368,33 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
   Type *return_type = sema_type(ctx, func_decl->return_type);
 
   Type **param_types = arena_alloc(&ctx->comp_unit->arena, sizeof(Type *) * func_decl->param_count);
+  uint32_t required_count = 0;
+
   for (uint32_t i = 0; i < func_decl->param_count; i++) {
     AstParam *param = &func_decl->params[i];
     param_types[i] = sema_require_storage(ctx, param->loc, "parameter", param->name, sema_type(ctx, param->type));
+
+    if (param->default_value) {
+      continue;
+    }
+
+    // The required count lags behind `i` once any earlier parameter has a default
+    if (required_count != i) {
+      sema_error(
+        ctx, param->loc, "Required parameter '%s' cannot follow a parameter with a default value", param->name);
+    }
+    required_count++;
+  }
+
+  if (func_decl->is_variadic && required_count != func_decl->param_count) {
+    sema_error(ctx, decl->loc, "Variadic function '%s' cannot have default values", func_decl->name);
   }
 
   sym->type->function = (TypeFunction){
     .return_type = return_type,
     .param_types = param_types,
     .param_count = func_decl->param_count,
+    .required_count = required_count,
     .is_variadic = func_decl->is_variadic,
   };
 }
@@ -2399,6 +2434,65 @@ static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
 
   sym->resolve_state = SYMBOL_STATE_RESOLVED;
   return true;
+}
+
+// Defaults: parameter and field values
+
+// Types the default values of the fields of a struct; not implemented yet.
+static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {}
+
+// Types the default values of the parameters: each must be a literal that converts to the parameter type.
+static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
+  AstDeclFunction *func_decl = &decl->decl_function;
+  Symbol *func_sym = func_decl->symbol;
+
+  for (uint32_t i = 0; i < func_decl->param_count; i++) {
+    AstParam *param = &func_decl->params[i];
+
+    if (!param->default_value) {
+      continue;
+    }
+
+    Type *param_type = func_sym->type->function.param_types[i];
+    Type *default_type = sema_expr_hint(ctx, param->default_value, param_type);
+
+    if (default_type == type_error) {
+      continue;
+    }
+
+    if (param->default_value->kind != AST_EXPR_LITERAL) {
+      sema_error(ctx, param->default_value->loc, "Default value for parameter '%s' must be a literal", param->name);
+      continue;
+    }
+
+    if (!type_can_widen_to(default_type, param_type)) {
+      sema_error(ctx,
+                 param->default_value->loc,
+                 "Default value for parameter '%s' has type '%s', which cannot be converted to '%s'",
+                 param->name,
+                 type_display_name(default_type),
+                 type_display_name(param_type));
+      continue;
+    }
+
+    sema_coerce(ctx, &param->default_value, param_type);
+  }
+}
+
+// Types the default values of a declaration, before any body uses them.
+static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
+  switch (decl->kind) {
+  case AST_DECL_STRUCT:
+    sema_defaults_struct(ctx, decl);
+    break;
+
+  case AST_DECL_FUNCTION:
+    sema_defaults_function(ctx, decl);
+    break;
+
+  case AST_DECL_INVALID:
+    break;
+  }
 }
 
 // Check: function bodies
@@ -2648,6 +2742,10 @@ void sema_program(SemaContext *ctx, AstProgram *program) {
 
   for (uint32_t i = 0; i < program->decl_count; i++) {
     sema_resolve_symbol(ctx, decl_symbol(program->decls[i]));
+  }
+
+  for (uint32_t i = 0; i < program->decl_count; i++) {
+    sema_defaults_decl(ctx, program->decls[i]);
   }
 
   for (uint32_t i = 0; i < program->decl_count; i++) {

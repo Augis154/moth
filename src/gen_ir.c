@@ -805,37 +805,37 @@ static IrReg emit_expr_member(IrGenContext *ctx, AstExpr *expr) {
 }
 
 // Emits a call with its argument registers; the result register has the callee's return type.
+// An argument's ABI type comes from its register, so an aggregate address has to be typed as the aggregate
+static IrReg emit_call_arg(IrGenContext *ctx, AstExpr *expr) {
+  IrReg value = emit_expr(ctx, expr);
+  return retype_reg(ctx, value, get_ir_type(ctx, expr_type(ctx, expr)));
+}
+
 static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_call: expr is NULL");
 
   AstExprCall *call_expr = &expr->expr_call;
-
-  IrReg *args = NULL;
-
-  // The receiver of a method call is the first argument, so the other arguments are shifted by one
-  uint32_t param_offset = call_expr->receiver ? 1 : 0;
-  uint32_t arg_count = call_expr->arg_count + param_offset;
 
   Symbol *callee_sym = call_expr->symbol;
   assert(callee_sym && "emit_expr_call: sema did not resolve the callee");
 
   const TypeFunction *func_type = &callee_sym->type->function;
 
-  if (arg_count > 0) {
-    args = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * arg_count);
+  uint32_t capacity = func_type->param_count + call_expr->arg_count;
+  IrReg *args = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * capacity);
+  uint32_t arg_count = 0;
 
-    if (call_expr->receiver) {
-      IrReg receiver = emit_expr(ctx, call_expr->receiver);
-      args[0] = retype_reg(ctx, receiver, get_ir_type(ctx, expr_type(ctx, call_expr->receiver)));
-    }
+  if (call_expr->receiver) {
+    args[arg_count++] = emit_call_arg(ctx, call_expr->receiver);
+  }
 
-    for (uint32_t i = 0; i < call_expr->arg_count; i++) {
-      AstExpr *arg_expr = call_expr->args[i];
+  for (uint32_t i = 0; i < call_expr->arg_count; i++) {
+    args[arg_count++] = emit_call_arg(ctx, call_expr->args[i]);
+  }
 
-      // The ABI type of an argument comes from its register, so an aggregate address has to be typed as the aggregate
-      IrReg arg = emit_expr(ctx, arg_expr);
-      args[i + param_offset] = retype_reg(ctx, arg, get_ir_type(ctx, expr_type(ctx, arg_expr)));
-    }
+  // Parameters the call left out take their defaults
+  for (; arg_count < func_type->param_count; arg_count++) {
+    args[arg_count] = emit_call_arg(ctx, callee_sym->decl->decl_function.params[arg_count].default_value);
   }
 
   IrReg result = new_reg_for(ctx, expr_type(ctx, expr));

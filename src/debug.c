@@ -314,8 +314,14 @@ void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
   case AST_DECL_STRUCT:
     printf("Struct Declaration: %s\n", decl->decl_struct.name);
     for (uint32_t i = 0; i < decl->decl_struct.field_count; i++) {
+      AstStructField *field = &decl->decl_struct.fields[i];
       print_indent(1);
-      printf("Field: %s\n", decl->decl_struct.fields[i].name);
+      printf("Field: %s", field->name);
+      if (field->default_value) {
+        printf(" = ");
+        debug_print_ast_expr(arena, field->default_value);
+      }
+      printf("\n");
     }
     return;
 
@@ -324,6 +330,16 @@ void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
            decl->decl_function.is_extern ? "Extern " : "",
            decl->decl_function.is_variadic ? "Variadic " : "",
            decl->decl_function.name);
+    for (uint32_t i = 0; i < decl->decl_function.param_count; i++) {
+      AstParam *param = &decl->decl_function.params[i];
+      print_indent(1);
+      printf("Param: %s", param->name);
+      if (param->default_value) {
+        printf(" = ");
+        debug_print_ast_expr(arena, param->default_value);
+      }
+      printf("\n");
+    }
     if (decl->decl_function.is_extern) return;
 
     print_indent(1);
