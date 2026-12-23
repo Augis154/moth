@@ -854,7 +854,7 @@ static bool sema_is_duplicate_literal_field(SemaContext *ctx, const AstExprStruc
 }
 
 // Types `Name.{ field: value, ... }` or `Name.{ value, ... }`, never mixed: each value converts to its field's type and
-// an omitted field is zero.
+// an omitted field is its default, or zero.
 static Type *sema_expr_struct_literal(SemaContext *ctx, AstExpr *expr, Type *hint) {
   AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
 
@@ -1382,8 +1382,8 @@ static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr) {
   }
 }
 
-// Types a call: the callee must be a function and each argument converts to its parameter type. The extra arguments of
-// a variadic callee are promoted as in C.
+// Types a call: each argument converts to its parameter type, and trailing parameters with a default may be omitted.
+// The extra arguments of a variadic callee are promoted as in C.
 static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
   AstExprCall *call_expr = &expr->expr_call;
 
@@ -2343,7 +2343,11 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
 
     current_offset = align_to(current_offset, field_type->alignment);
 
-    fields[i] = (TypeField){.name = field->name, .type = field_type, .offset = current_offset};
+    fields[i] = (TypeField){
+      .name = field->name,
+      .type = field_type,
+      .offset = current_offset,
+    };
 
     current_offset += field_type->size;
     max_align = field_type->alignment > max_align ? field_type->alignment : max_align;
@@ -2438,8 +2442,55 @@ static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
 
 // Defaults: parameter and field values
 
-// Types the default values of the fields of a struct; not implemented yet.
-static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {}
+// Types a default value in place: a literal that converts to `type`. `what` and `name` are for errors.
+static bool sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
+  AstExpr *value = *slot;
+
+  Type *value_type = sema_expr_hint(ctx, value, type);
+
+  if (value_type == type_error) {
+    return false;
+  }
+
+  if (value->kind != AST_EXPR_LITERAL) {
+    sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
+    return false;
+  }
+
+  if (!type_can_widen_to(value_type, type)) {
+    sema_error(ctx,
+               value->loc,
+               "Default value for %s '%s' has type '%s', which cannot be converted to '%s'",
+               what,
+               name,
+               type_display_name(value_type),
+               type_display_name(type));
+    return false;
+  }
+
+  sema_coerce(ctx, slot, type);
+
+  return true;
+}
+
+// Types the default values of the fields of a struct and records them in its type.
+static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
+  AstDeclStruct *struct_decl = &decl->decl_struct;
+  Symbol *struct_sym = struct_decl->symbol;
+
+  for (uint32_t i = 0; i < struct_decl->field_count; i++) {
+    AstStructField *field = &struct_decl->fields[i];
+
+    if (!field->default_value) {
+      continue;
+    }
+
+    Type *field_type = struct_sym->type->structure.fields[i].type;
+    sema_default_value(ctx, &field->default_value, field_type, "field", field->name);
+
+    struct_sym->type->structure.fields[i].default_value = field->default_value;
+  }
+}
 
 // Types the default values of the parameters: each must be a literal that converts to the parameter type.
 static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
@@ -2454,28 +2505,7 @@ static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
     }
 
     Type *param_type = func_sym->type->function.param_types[i];
-    Type *default_type = sema_expr_hint(ctx, param->default_value, param_type);
-
-    if (default_type == type_error) {
-      continue;
-    }
-
-    if (param->default_value->kind != AST_EXPR_LITERAL) {
-      sema_error(ctx, param->default_value->loc, "Default value for parameter '%s' must be a literal", param->name);
-      continue;
-    }
-
-    if (!type_can_widen_to(default_type, param_type)) {
-      sema_error(ctx,
-                 param->default_value->loc,
-                 "Default value for parameter '%s' has type '%s', which cannot be converted to '%s'",
-                 param->name,
-                 type_display_name(default_type),
-                 type_display_name(param_type));
-      continue;
-    }
-
-    sema_coerce(ctx, &param->default_value, param_type);
+    sema_default_value(ctx, &param->default_value, param_type, "parameter", param->name);
   }
 }
 

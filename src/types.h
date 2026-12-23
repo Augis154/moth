@@ -59,6 +59,7 @@ typedef struct {
   const char *name;
   Type *type;
   uint32_t offset;
+  AstExpr *default_value; // NULL when it has none
 } TypeField;
 
 typedef struct {

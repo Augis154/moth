@@ -1,8 +1,8 @@
 extern fn printf(fmt: *u8, ...): i32;
 
 struct Point {
-  x: i32,
-  y: f32,
+  x: i32 = 4,
+  y: f32 = 6.7,
 }
 
 fn Point.new(x: i32 = 10, y: f32 = 5.4): Point {
@@ -19,7 +19,7 @@ fn main(): i64 {
   printf("%s\n".ptr, str.ptr);
 
   var p1: Point = .{ x: 10, y: 20.5 };
-  var p2 = Point.{ 5, 12.34 };
+  var p2 = Point.{ 5 };
   var p3 = Point.new(7);
 
   p1.print();

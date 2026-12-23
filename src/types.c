@@ -24,6 +24,7 @@ TYPES_BUILTIN(TYPE_PTRS)
 static Type type_void_ptr_def = {
   .kind = TYPE_KIND_POINTER,
   .size = 8,
+  .alignment = 8,
   .name = "*void",
   .pointer = {.base_type = &type_void_def},
 };

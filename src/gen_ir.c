@@ -313,6 +313,11 @@ static IrReg emit_field_load(IrGenContext *ctx, IrReg object, uint32_t field_off
 static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_type, uint32_t count) {
   uint32_t elem_size = elem_type->size;
 
+  if (count == 1) {
+    emit_store(ctx, value, base, elem_type);
+    return;
+  }
+
   IrReg size = emit_int_const(ctx, elem_size, IR_I64);
   IrReg total = emit_int_const(ctx, (int64_t)count * elem_size, IR_I64);
 
@@ -654,7 +659,17 @@ static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
   return array_addr;
 }
 
-// Builds a struct literal in a new stack slot, zeroed first if a field is left out, and yields the slot's address.
+// Whether the literal itself gives a value to the field at `offset`.
+static bool struct_literal_sets_field(const AstExprStructLiteral *struct_literal_expr, uint32_t offset) {
+  for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
+    if (struct_literal_expr->fields[i].offset == offset) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Builds a struct literal in a new stack slot and yields its address. An omitted field is its default, or zero.
 static IrReg emit_expr_struct_literal(IrGenContext *ctx, AstExpr *expr) {
   AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
 
@@ -662,21 +677,23 @@ static IrReg emit_expr_struct_literal(IrGenContext *ctx, AstExpr *expr) {
 
   IrReg struct_addr = queue_entry_alloc(ctx, struct_type);
 
-  uint32_t field_count = struct_literal_expr->field_count;
+  // Zeroes the padding too
+  emit_zero(ctx, struct_addr, struct_type);
 
-  if (field_count < struct_type->structure.field_count) {
-    emit_zero(ctx, struct_addr, struct_type);
+  for (uint32_t i = 0; i < struct_type->structure.field_count; i++) {
+    TypeField *field = &struct_type->structure.fields[i];
+    if (!field->default_value || struct_literal_sets_field(struct_literal_expr, field->offset)) continue;
+
+    IrReg field_addr = emit_addr_offset(ctx, struct_addr, field->offset);
+    emit_store(ctx, emit_expr(ctx, field->default_value), field_addr, field->type);
   }
 
-  for (uint32_t i = 0; i < field_count; i++) {
+  // The literal's own fields, evaluated in the order they are written
+  for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
     AstExprStructLiteralField *field = &struct_literal_expr->fields[i];
-    Type *field_type = expr_type(ctx, field->value);
     IrReg value = emit_expr(ctx, field->value);
-
-    int64_t byte_offset = (int64_t)field->offset;
-    IrReg field_addr = emit_addr_offset(ctx, struct_addr, byte_offset);
-
-    emit_store(ctx, value, field_addr, field_type);
+    IrReg field_addr = emit_addr_offset(ctx, struct_addr, field->offset);
+    emit_store(ctx, value, field_addr, expr_type(ctx, field->value));
   }
 
   return struct_addr;
