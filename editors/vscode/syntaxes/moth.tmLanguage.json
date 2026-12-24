@@ -137,7 +137,7 @@
         },
         {
           "name": "storage.type.moth",
-          "match": "\\b(var|fn|struct|extern)\\b"
+          "match": "\\b(var|const|fn|struct|extern)\\b"
         },
         {
           "name": "constant.language.null.moth",

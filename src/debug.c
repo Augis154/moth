@@ -244,7 +244,7 @@ void debug_print_ast_stmt(Arena *arena, AstStmt *stmt) {
     return;
 
   case AST_STMT_LOCAL_VAR:
-    printf("Variable Declaration: %s\n", stmt->stmt_local_var.name);
+    printf("%s Declaration: %s\n", stmt->stmt_local_var.is_const ? "Constant" : "Variable", stmt->stmt_local_var.name);
     if (stmt->stmt_local_var.init) {
       print_indent(1);
       printf("Init: ");
@@ -326,8 +326,9 @@ void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
     return;
 
   case AST_DECL_GLOBAL_VAR:
-    printf("%sGlobal Variable Declaration: %s\n",
+    printf("%sGlobal %s Declaration: %s\n",
            decl->decl_global_var.is_extern ? "Extern " : "",
+           decl->decl_global_var.is_const ? "Constant" : "Variable",
            decl->decl_global_var.name);
     if (decl->decl_global_var.init) {
       print_indent(1);

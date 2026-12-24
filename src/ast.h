@@ -272,6 +272,7 @@ typedef struct {
   const char *name;
   AstType *type;
   AstExpr *init;
+  bool is_const;
 
   Symbol *symbol; // Filled in by sema
   bool is_undef;  // Filled in by sema
@@ -339,6 +340,7 @@ typedef struct {
   AstExpr *init;
 
   bool is_extern;
+  bool is_const;
 
   Symbol *symbol; // Filled in by sema
 } AstDeclGlobalVar;

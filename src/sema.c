@@ -27,6 +27,11 @@ __attribute__((format(printf, 3, 4))) static void sema_error(SemaContext *ctx, S
   va_end(args);
 }
 
+// The word for a variable in a diagnostic.
+static const char *variable_noun(bool is_const) {
+  return is_const ? "constant" : "variable";
+}
+
 // Scope management functions
 
 // Opens a nested scope; returns the start of the enclosing one, which `scope_exit` takes back.
@@ -617,7 +622,7 @@ static Type *sema_expr_identifier(SemaContext *ctx, AstExpr *expr) {
   }
 
   if (sym->kind == SYMBOL_GLOBAL_VAR && !ctx->current_function) {
-    sema_error(ctx, expr->loc, "Global variable '%s' cannot be used in a constant", sym->name);
+    sema_error(ctx, expr->loc, "Global %s '%s' cannot be used in a constant", variable_noun(sym->is_const), sym->name);
     return type_error;
   }
 
@@ -953,6 +958,12 @@ static Type *sema_type_addr_of(SemaContext *ctx, const AstExpr *expr) {
     return type_error;
   }
 
+  if (operand->kind == AST_EXPR_IDENTIFIER && operand->expr_identifier.symbol->is_const &&
+      !type_is_struct(operand->type) && !type_is_array(operand->type)) {
+    sema_error(ctx, expr->loc, "Cannot take the address of constant '%s'", operand->expr_identifier.name);
+    return type_error;
+  }
+
   return type_pointer_to(ctx->comp_unit, operand->type);
 }
 
@@ -1284,7 +1295,7 @@ static Symbol *sema_call_function(SemaContext *ctx, AstExpr *expr) {
   if (func_sym->kind == SYMBOL_LOCAL_VAR && func_sym->type == type_error) return NULL;
 
   if (func_sym->kind != SYMBOL_FUNCTION) {
-    const char *what = func_sym->kind == SYMBOL_TYPE ? "a type" : "a variable";
+    const char *what = func_sym->kind == SYMBOL_TYPE ? "a type" : func_sym->is_const ? "a constant" : "a variable";
 
     if (func_sym->loc.line == 0) {
       sema_error(ctx, expr->loc, "'%s' is a builtin type, not a function", callee_name);
@@ -1939,14 +1950,19 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
   Type *target_type = sema_expr(ctx, target);
   Type *value_type = sema_expr_hint(ctx, assign_expr->value, target_type);
 
-  if (target_type != type_error && !is_lvalue(target)) {
+  if (target_type == type_error) return type_error;
+
+  if (!is_lvalue(target)) {
     sema_error(ctx, expr->loc, "Invalid assignment target: %s cannot be assigned to", describe_expr(target));
     return type_error;
   }
 
-  if (target_type == type_error || value_type == type_error) {
+  if (target->kind == AST_EXPR_IDENTIFIER && target->expr_identifier.symbol->is_const) {
+    sema_error(ctx, expr->loc, "Cannot assign to constant '%s'", target->expr_identifier.name);
     return type_error;
   }
+
+  if (value_type == type_error) return type_error;
 
   if (assign_expr->is_compound) {
     return sema_compound_assign(ctx, expr, target_type, value_type);
@@ -2169,15 +2185,20 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
   assert(var_type && "the parser requires a type annotation or an initializer");
 
   bool is_undef = init_type == type_undef;
+  bool is_const = local_var_stmt->is_const;
+
   local_var_stmt->is_undef = is_undef;
 
   if (is_undef && !expected_type) {
-    sema_error(
-      ctx, stmt->loc, "Cannot infer type of variable '%s' from an undefined initializer", local_var_stmt->name);
+    sema_error(ctx,
+               stmt->loc,
+               "Cannot infer type of %s '%s' from an undefined initializer",
+               variable_noun(local_var_stmt->is_const),
+               local_var_stmt->name);
     var_type = type_error;
   }
 
-  var_type = sema_require_storage(ctx, stmt->loc, "variable", local_var_stmt->name, var_type);
+  var_type = sema_require_storage(ctx, stmt->loc, variable_noun(is_const), local_var_stmt->name, var_type);
 
   if (expected_type && init_type && !is_undef && !type_can_widen_to(init_type, var_type)) {
     sema_error(ctx,
@@ -2188,6 +2209,8 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
 
     sema_declare_local(ctx, local_var_stmt->name, type_error, stmt->loc);
     return;
+  } else if (is_const && is_undef && var_type != type_error) {
+    sema_error(ctx, stmt->loc, "Constant '%s' must be initialized", local_var_stmt->name);
   }
 
   if (local_var_stmt->init && !is_undef) {
@@ -2195,6 +2218,9 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
   }
 
   local_var_stmt->symbol = sema_declare_local(ctx, local_var_stmt->name, var_type, stmt->loc);
+  if (!local_var_stmt->symbol) return;
+
+  local_var_stmt->symbol->is_const = is_const;
 }
 
 static void sema_stmt_return(SemaContext *ctx, AstStmt *stmt) {
@@ -2334,7 +2360,9 @@ static void sema_declare_struct(SemaContext *ctx, AstDecl *decl) {
 // Declares a global as the error type, which the resolve and defaults passes replace.
 static void sema_declare_global_var(SemaContext *ctx, AstDecl *decl) {
   AstDeclGlobalVar *var_decl = &decl->decl_global_var;
+
   var_decl->symbol = sema_declare(ctx, decl, var_decl->name, SYMBOL_GLOBAL_VAR, type_error);
+  var_decl->symbol->is_const = var_decl->is_const;
 }
 
 // Declares a function with an empty type, which `sema_resolve_function` fills in. A method is declared under its
@@ -2481,14 +2509,23 @@ static void sema_resolve_global_var(SemaContext *ctx, AstDecl *decl) {
 
   if (var_decl->type && !sema_is_inferred_array(var_decl->type)) {
     Type *type = sema_type(ctx, var_decl->type);
-    var_sym->type = sema_require_storage(ctx, decl->loc, "variable", var_sym->name, type);
+    var_sym->type = sema_require_storage(ctx, decl->loc, variable_noun(var_decl->is_const), var_sym->name, type);
   }
 
   if (var_decl->is_extern && (init || !var_decl->type)) {
-    sema_error(ctx, decl->loc, "Extern variable '%s' needs a type and cannot have an initializer", var_sym->name);
+    sema_error(ctx,
+               decl->loc,
+               "Extern %s '%s' needs a type and cannot have an initializer",
+               variable_noun(var_decl->is_const),
+               var_sym->name);
     var_decl->init = NULL;
   } else if (init && init->kind == AST_EXPR_LITERAL && init->expr_literal.kind == AST_LITERAL_UNDEF) {
-    if (!var_decl->type) sema_error(ctx, decl->loc, "Variable '%s' needs a type", var_sym->name);
+    if (!var_decl->type) {
+      const char *what = var_decl->is_const ? "Constant" : "Variable";
+      sema_error(ctx, decl->loc, "%s '%s' needs a type", what, var_sym->name);
+    } else if (var_decl->is_const) {
+      sema_error(ctx, decl->loc, "Constant '%s' must be initialized", var_sym->name);
+    }
     var_decl->init = NULL;
   }
 }
@@ -2626,24 +2663,24 @@ static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
 
 // Whether a typed initializer is made only of literals; reports the first part that is not. An implicit cast of a
 // literal counts, but an array that converts to a slice or a pointer does not.
-static bool sema_check_constant(SemaContext *ctx, const AstExpr *expr, const char *name) {
+static bool sema_check_constant(SemaContext *ctx, const AstExpr *expr, const Symbol *var_sym) {
   switch (expr->kind) {
   case AST_EXPR_LITERAL:
     return true;
 
   case AST_EXPR_ARRAY_LITERAL: {
     const AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
-    if (array_literal_expr->is_repeat) return sema_check_constant(ctx, array_literal_expr->repeat.value, name);
+    if (array_literal_expr->is_repeat) return sema_check_constant(ctx, array_literal_expr->repeat.value, var_sym);
 
     for (uint32_t i = 0; i < array_literal_expr->list.element_count; i++) {
-      if (!sema_check_constant(ctx, array_literal_expr->list.elements[i].value, name)) return false;
+      if (!sema_check_constant(ctx, array_literal_expr->list.elements[i].value, var_sym)) return false;
     }
     return true;
   }
 
   case AST_EXPR_STRUCT_LITERAL:
     for (uint32_t i = 0; i < expr->expr_struct_literal.field_count; i++) {
-      if (!sema_check_constant(ctx, expr->expr_struct_literal.fields[i].value, name)) return false;
+      if (!sema_check_constant(ctx, expr->expr_struct_literal.fields[i].value, var_sym)) return false;
     }
     return true;
 
@@ -2655,7 +2692,11 @@ static bool sema_check_constant(SemaContext *ctx, const AstExpr *expr, const cha
     break;
   }
 
-  sema_error(ctx, expr->loc, "Initializer of global variable '%s' must be a constant", name);
+  sema_error(ctx,
+             expr->loc,
+             "Initializer of global %s '%s' must be a constant",
+             variable_noun(var_sym->is_const),
+             var_sym->name);
   return false;
 }
 
@@ -2686,7 +2727,8 @@ static void sema_defaults_global_var(SemaContext *ctx, AstDecl *decl) {
   if (!type_can_widen_to(init_type, type)) {
     sema_error(ctx,
                init->loc,
-               "Cannot initialize global variable '%s' of type '%s' with a value of type '%s'",
+               "Cannot initialize global %s '%s' of type '%s' with a value of type '%s'",
+               variable_noun(var_sym->is_const),
                var_sym->name,
                type_display_name(type),
                type_display_name(init_type));
@@ -2694,10 +2736,10 @@ static void sema_defaults_global_var(SemaContext *ctx, AstDecl *decl) {
   }
 
   sema_coerce(ctx, &var_decl->init, type);
-  if (!sema_check_constant(ctx, var_decl->init, var_sym->name)) return;
+  if (!sema_check_constant(ctx, var_decl->init, var_sym)) return;
 
   if (var_sym->type == type_error) {
-    var_sym->type = sema_require_storage(ctx, decl->loc, "variable", var_sym->name, type);
+    var_sym->type = sema_require_storage(ctx, decl->loc, variable_noun(var_decl->is_const), var_sym->name, type);
   }
 }
 
@@ -2839,7 +2881,7 @@ static Type *sema_type_named(SemaContext *ctx, AstType *ast_type, bool need_comp
   }
 
   if (sym->kind != SYMBOL_TYPE) {
-    const char *what = sym->kind == SYMBOL_FUNCTION ? "a function" : "a variable";
+    const char *what = sym->kind == SYMBOL_FUNCTION ? "a function" : sym->is_const ? "a constant" : "a variable";
     sema_error(
       ctx, ast_type->loc, "'%s' is %s, not a type (declared at line %u)", named_ast_type->name, what, sym->loc.line);
     return type_error;

@@ -34,6 +34,7 @@ struct Symbol_ {
 
   const char *name;
   Type *type;
+  bool is_const;
 
   SourceLoc loc;
 

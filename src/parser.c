@@ -40,6 +40,13 @@ typedef struct {
   ParseInfixFn infix;
 } ParseRule;
 
+typedef struct {
+  const char *name;
+  AstType *type;
+  AstExpr *init;
+  bool is_const;
+} Variable;
+
 static const ParseRule rules[TOKEN_COUNT];
 
 static const ParseRule *get_rule(TokenKind kind) {
@@ -128,40 +135,53 @@ static const char *parse_identifier_name(Parser *parser, Token token) {
   return st_intern_len(&parser->comp_unit->intern_table, token.lexeme, token.lexeme_len);
 }
 
-// 'var' IDENT [ ':' type ] [ '=' expression ] ';'  -- needs a type or an initializer.
-static bool parse_variable(Parser *parser, const char **out_name, AstType **out_type, AstExpr **out_init) {
-  if (!consume(parser, TOKEN_VAR, "Expected 'var'.")) return false;
+// ( 'var' | 'const' ) IDENT [ ':' type ] [ '=' expression ] ';'  -- needs a type or an initializer.
+static Variable *parse_variable(Parser *parser, bool is_extern) {
+  bool is_const = match(parser, TOKEN_CONST);
+  if (!is_const) expect(parser, TOKEN_VAR);
 
   Token name_token = parser->current;
-  if (!consume(parser, TOKEN_IDENT, "Expected variable name.")) return false;
+  if (!consume(parser, TOKEN_IDENT, is_const ? "Expected constant name." : "Expected variable name.")) return NULL;
 
   const char *name = parse_identifier_name(parser, name_token);
-  if (!name) return false;
+  if (!name) return NULL;
 
   AstType *type = NULL;
   if (match(parser, TOKEN_COLON)) {
     type = parse_type(parser);
-    if (!type) return false;
+    if (!type) return NULL;
   }
 
   AstExpr *init = NULL;
   if (match(parser, TOKEN_ASSIGN)) {
     init = parse_expr(parser);
-    if (!init) return false;
+    if (!init) return NULL;
   }
 
   if (!type && !init) {
-    error_at(parser, name_token, "Variable '%s' must have either a type annotation or an initializer.", name);
-    return false;
+    const char *what = is_const ? "Constant" : "Variable";
+    error_at(parser, name_token, "%s '%s' must have either a type annotation or an initializer.", what, name);
+    return NULL;
   }
 
-  consume(parser, TOKEN_SEMICOLON, "Expected ';' after variable declaration.");
+  if (is_const && !init && !is_extern) {
+    error_at(parser, name_token, "Constant '%s' must have an initializer.", name);
+    return NULL;
+  }
 
-  *out_name = name;
-  *out_type = type;
-  *out_init = init;
+  consume(parser,
+          TOKEN_SEMICOLON,
+          is_const ? "Expected ';' after constant declaration." : "Expected ';' after variable declaration.");
 
-  return true;
+  Variable *var = arena_alloc(&parser->comp_unit->arena, sizeof(Variable));
+  *var = (Variable){
+    .name = name,
+    .type = type,
+    .init = init,
+    .is_const = is_const,
+  };
+
+  return var;
 }
 
 // Moves a dynamic array into the arena, frees it and stores its length in `count`.
@@ -179,6 +199,7 @@ static bool starts_statement(TokenKind kind) {
   switch (kind) {
   case TOKEN_LBRACE:
   case TOKEN_VAR:
+  case TOKEN_CONST:
   case TOKEN_FN:
   case TOKEN_STRUCT:
   case TOKEN_EXTERN:
@@ -1213,18 +1234,16 @@ static AstStmt *parse_stmt_expression(Parser *parser) {
 static AstStmt *parse_stmt_local_var(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
-  const char *var_name;
-  AstType *ast_type;
-  AstExpr *init;
-
-  if (!parse_variable(parser, &var_name, &ast_type, &init)) {
+  Variable *var = parse_variable(parser, false);
+  if (!var) {
     return NULL;
   }
 
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_LOCAL_VAR, start_loc);
-  stmt->stmt_local_var.name = var_name;
-  stmt->stmt_local_var.type = ast_type;
-  stmt->stmt_local_var.init = init;
+  stmt->stmt_local_var.name = var->name;
+  stmt->stmt_local_var.type = var->type;
+  stmt->stmt_local_var.init = var->init;
+  stmt->stmt_local_var.is_const = var->is_const;
 
   return stmt;
 }
@@ -1327,7 +1346,9 @@ AstStmt *parse_stmt(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_LBRACE:
     return parse_stmt_block(parser);
+
   case TOKEN_VAR:
+  case TOKEN_CONST:
     return parse_stmt_local_var(parser);
 
   // A misplaced declaration is parsed where it stands, so that one error covers all of it
@@ -1453,19 +1474,17 @@ static AstDecl *parse_decl_struct(Parser *parser) {
 static AstDecl *parse_decl_global_var(Parser *parser, bool is_extern) {
   SourceLoc start_loc = parser->current.loc;
 
-  const char *var_name;
-  AstType *ast_type;
-  AstExpr *init;
-
-  if (!parse_variable(parser, &var_name, &ast_type, &init)) {
+  Variable *var = parse_variable(parser, is_extern);
+  if (!var) {
     return NULL;
   }
 
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_GLOBAL_VAR, start_loc);
-  decl->decl_global_var.name = var_name;
-  decl->decl_global_var.type = ast_type;
-  decl->decl_global_var.init = init;
+  decl->decl_global_var.name = var->name;
+  decl->decl_global_var.type = var->type;
+  decl->decl_global_var.init = var->init;
   decl->decl_global_var.is_extern = is_extern;
+  decl->decl_global_var.is_const = var->is_const;
 
   return decl;
 }
@@ -1587,13 +1606,14 @@ static AstDecl *parse_decl_extern(Parser *parser) {
 
   switch (parser->current.kind) {
   case TOKEN_VAR:
+  case TOKEN_CONST:
     return parse_decl_global_var(parser, true);
 
   case TOKEN_FN:
     return parse_decl_function(parser, true);
 
   default:
-    error_at(parser, parser->previous, "Expected 'fn' or 'var' after 'extern'.");
+    error_at(parser, parser->previous, "Expected 'fn', 'var' or 'const' after 'extern'.");
   }
 
   return NULL;
@@ -1606,6 +1626,7 @@ AstDecl *parse_decl(Parser *parser) {
     return parse_decl_struct(parser);
 
   case TOKEN_VAR:
+  case TOKEN_CONST:
     return parse_decl_global_var(parser, false);
 
   case TOKEN_FN:
