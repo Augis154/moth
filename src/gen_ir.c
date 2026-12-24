@@ -498,6 +498,8 @@ static IrOp get_binary_ir_op(BinaryOp op) {
     return IR_OP_MUL;
   case BINOP_DIV:
     return IR_OP_DIV;
+  case BINOP_MOD:
+    return IR_OP_MOD;
 
   case BINOP_LESS:
     return IR_OP_CMP_LT;
@@ -1026,8 +1028,24 @@ static IrReg emit_expr_cast(IrGenContext *ctx, AstExpr *expr) {
   return emit_cast_if_needed(ctx, operand, expr_type(ctx, operand_expr), expr_type(ctx, expr));
 }
 
+// The new value of a compound assignment target that holds `current`.
+static IrReg emit_compound_value(IrGenContext *ctx, AstExpr *expr, IrReg current, IrReg value) {
+  AstExprAssign *assign_expr = &expr->expr_assign;
+
+  Type *target_type = expr_type(ctx, assign_expr->target);
+  if (type_is_raw_pointer(target_type)) {
+    value = emit_scaled_offset(ctx, value, target_type->pointer.base_type->size);
+  }
+
+  IrReg result = new_reg_for(ctx, target_type);
+
+  emit_ir_instr(ctx, get_binary_ir_op(assign_expr->compound_op), .res = result, .arg1 = current, .arg2 = value);
+
+  return result;
+}
+
 // Copies the value into a variable that lives in a register, or stores it through the address of any other target;
-// yields the value.
+// yields the stored value. A compound assignment combines it with the current value first.
 static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_assign: expr is NULL");
 
@@ -1040,10 +1058,11 @@ static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
     Symbol *sym = target_expr->expr_identifier.symbol;
 
     if (sym->kind == SYMBOL_LOCAL_VAR && !sym->local.in_memory && !type_is_aggregate(sym->type)) {
+      IrReg target = get_symbol_reg(ctx, sym);
       IrReg value = emit_expr(ctx, value_expr);
+      if (assign_expr->is_compound) value = emit_compound_value(ctx, expr, target, value);
 
-      emit_ir_instr(ctx, IR_OP_COPY, .res = get_symbol_reg(ctx, sym), .arg1 = value);
-
+      emit_ir_instr(ctx, IR_OP_COPY, .res = target, .arg1 = value);
       return value;
     }
   }
@@ -1051,7 +1070,13 @@ static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   IrReg target_addr = emit_lvalue_addr(ctx, target_expr);
   IrReg value = emit_expr(ctx, value_expr);
 
-  emit_store(ctx, value, target_addr, expr_type(ctx, target_expr));
+  Type *target_type = expr_type(ctx, target_expr);
+  if (assign_expr->is_compound) {
+    IrReg current = emit_load(ctx, target_addr, target_type);
+    value = emit_compound_value(ctx, expr, current, value);
+  }
+
+  emit_store(ctx, value, target_addr, target_type);
 
   return value;
 }

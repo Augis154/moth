@@ -31,6 +31,7 @@ typedef enum {
   IR_OP_SUB,
   IR_OP_MUL,
   IR_OP_DIV,
+  IR_OP_MOD,
 
   // Comparisons; the result is a bool
   IR_OP_CMP_EQ,

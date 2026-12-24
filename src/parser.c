@@ -540,6 +540,8 @@ static BinaryOp get_binary_op(TokenKind kind) {
     return BINOP_MUL;
   case TOKEN_SLASH:
     return BINOP_DIV;
+  case TOKEN_PERCENT:
+    return BINOP_MOD;
 
   case TOKEN_EQ:
     return BINOP_EQ;
@@ -563,6 +565,29 @@ static BinaryOp get_binary_op(TokenKind kind) {
   case TOKEN_SHL:
     return BINOP_SHL;
   case TOKEN_SHR:
+    return BINOP_SHR;
+
+  // Compound assignment
+  case TOKEN_PLUS_EQ:
+    return BINOP_ADD;
+  case TOKEN_MINUS_EQ:
+    return BINOP_SUB;
+  case TOKEN_STAR_EQ:
+    return BINOP_MUL;
+  case TOKEN_SLASH_EQ:
+    return BINOP_DIV;
+  case TOKEN_PERCENT_EQ:
+    return BINOP_MOD;
+
+  case TOKEN_PIPE_EQ:
+    return BINOP_BIT_OR;
+  case TOKEN_CARET_EQ:
+    return BINOP_BIT_XOR;
+  case TOKEN_AMP_EQ:
+    return BINOP_BIT_AND;
+  case TOKEN_SHL_EQ:
+    return BINOP_SHL;
+  case TOKEN_SHR_EQ:
     return BINOP_SHR;
 
   default:
@@ -1119,9 +1144,11 @@ static AstExpr *parse_expr_cast(Parser *parser, AstExpr *left) {
   return expr;
 }
 
-// target '=' expression  -- right-associative; sema checks that the target can be assigned to.
+// target ( '=' | op'=' ) expression  -- right-associative; sema checks that the target can be assigned to.
 static AstExpr *parse_expr_assign(Parser *parser, AstExpr *left) {
   if (!left) return NULL;
+
+  TokenKind operator = parser->previous.kind;
 
   AstExpr *right = parse_precedence(parser, PREC_ASSIGNMENT);
   if (!right) return NULL;
@@ -1129,6 +1156,11 @@ static AstExpr *parse_expr_assign(Parser *parser, AstExpr *left) {
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_ASSIGN, left->loc);
   expr->expr_assign.target = left;
   expr->expr_assign.value = right;
+
+  if (operator != TOKEN_ASSIGN) {
+    expr->expr_assign.is_compound = true;
+    expr->expr_assign.compound_op = get_binary_op(operator);
+  }
 
   return expr;
 }
@@ -1767,6 +1799,18 @@ static const ParseRule rules[TOKEN_COUNT] = {
   // Assignment
   [TOKEN_ASSIGN] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
 
+  [TOKEN_PLUS_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_MINUS_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_STAR_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_SLASH_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_PERCENT_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+
+  [TOKEN_PIPE_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_CARET_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_AMP_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_SHL_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+  [TOKEN_SHR_EQ] = {PREC_ASSIGNMENT, NULL, parse_expr_assign},
+
   // Logical
   [TOKEN_OR] = {PREC_LOGIC_OR, NULL, parse_expr_logical},
   [TOKEN_AND] = {PREC_LOGIC_AND, NULL, parse_expr_logical},
@@ -1795,6 +1839,7 @@ static const ParseRule rules[TOKEN_COUNT] = {
   // Multiplicative
   [TOKEN_STAR] = {PREC_FACTOR, NULL, parse_expr_binary},
   [TOKEN_SLASH] = {PREC_FACTOR, NULL, parse_expr_binary},
+  [TOKEN_PERCENT] = {PREC_FACTOR, NULL, parse_expr_binary},
 
   // Cast
   [TOKEN_AS] = {PREC_CAST, NULL, parse_expr_cast},

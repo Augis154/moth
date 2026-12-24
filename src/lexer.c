@@ -265,34 +265,37 @@ Token lexer_get_token(Lexer *lex) {
     return new_token(lex, TOKEN_COLON);
   case ';':
     return new_token(lex, TOKEN_SEMICOLON);
-
-  case '+':
-    return new_token(lex, TOKEN_PLUS);
-  case '-':
-    return new_token(lex, TOKEN_MINUS);
-  case '*':
-    return new_token(lex, TOKEN_STAR);
-  case '/':
-    return new_token(lex, TOKEN_SLASH);
-  case '^':
-    return new_token(lex, TOKEN_CARET);
   case '~':
     return new_token(lex, TOKEN_TILDE);
 
   // Tokens that lookahead
-  case '.':
-    if (match(lex, '*')) return new_token(lex, TOKEN_DEREF);
-    if (match(lex, '{')) return new_token(lex, TOKEN_DOT_LBRACE);
-    if (!match(lex, '.')) return new_token(lex, TOKEN_DOT);
-    if (!match(lex, '.')) return new_token(lex, TOKEN_DOTDOT);
-    return new_token(lex, TOKEN_ELLIPSIS);
+  case '+':
+    if (match(lex, '=')) return new_token(lex, TOKEN_PLUS_EQ);
+    return new_token(lex, TOKEN_PLUS);
+  case '-':
+    if (match(lex, '=')) return new_token(lex, TOKEN_MINUS_EQ);
+    return new_token(lex, TOKEN_MINUS);
+  case '*':
+    if (match(lex, '=')) return new_token(lex, TOKEN_STAR_EQ);
+    return new_token(lex, TOKEN_STAR);
+  case '/':
+    if (match(lex, '=')) return new_token(lex, TOKEN_SLASH_EQ);
+    return new_token(lex, TOKEN_SLASH);
+  case '%':
+    if (match(lex, '=')) return new_token(lex, TOKEN_PERCENT_EQ);
+    return new_token(lex, TOKEN_PERCENT);
 
-  case '&':
-    if (match(lex, '&')) return new_token(lex, TOKEN_AND);
-    return new_token(lex, TOKEN_AMP);
   case '|':
     if (match(lex, '|')) return new_token(lex, TOKEN_OR);
+    if (match(lex, '=')) return new_token(lex, TOKEN_PIPE_EQ);
     return new_token(lex, TOKEN_PIPE);
+  case '^':
+    if (match(lex, '=')) return new_token(lex, TOKEN_CARET_EQ);
+    return new_token(lex, TOKEN_CARET);
+  case '&':
+    if (match(lex, '&')) return new_token(lex, TOKEN_AND);
+    if (match(lex, '=')) return new_token(lex, TOKEN_AMP_EQ);
+    return new_token(lex, TOKEN_AMP);
 
   case '=':
     if (match(lex, '=')) return new_token(lex, TOKEN_EQ);
@@ -301,13 +304,19 @@ Token lexer_get_token(Lexer *lex) {
     if (match(lex, '=')) return new_token(lex, TOKEN_NOT_EQ);
     return new_token(lex, TOKEN_BANG);
   case '<':
-    if (match(lex, '<')) return new_token(lex, TOKEN_SHL);
+    if (match(lex, '<')) return new_token(lex, match(lex, '=') ? TOKEN_SHL_EQ : TOKEN_SHL);
     if (match(lex, '=')) return new_token(lex, TOKEN_LESS_EQ);
     return new_token(lex, TOKEN_LESS);
   case '>':
-    if (match(lex, '>')) return new_token(lex, TOKEN_SHR);
+    if (match(lex, '>')) return new_token(lex, match(lex, '=') ? TOKEN_SHR_EQ : TOKEN_SHR);
     if (match(lex, '=')) return new_token(lex, TOKEN_GREATER_EQ);
     return new_token(lex, TOKEN_GREATER);
+
+  case '.':
+    if (match(lex, '*')) return new_token(lex, TOKEN_DEREF);
+    if (match(lex, '{')) return new_token(lex, TOKEN_DOT_LBRACE);
+    if (match(lex, '.')) return new_token(lex, match(lex, '.') ? TOKEN_ELLIPSIS : TOKEN_DOTDOT);
+    return new_token(lex, TOKEN_DOT);
 
   case '\'':
     return quoted(lex, '\'', TOKEN_CHAR);

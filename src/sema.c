@@ -245,9 +245,14 @@ static bool is_lvalue(const SemaContext *ctx, const AstExpr *expr) {
     Type *target_type = sema_expr_type(ctx, target);
     return type_is_slice(target_type) || type_is_raw_pointer(target_type) || is_lvalue(ctx, target);
   }
+
   case AST_EXPR_MEMBER: {
-    const AstExpr *object = expr->expr_member.object;
-    return type_is_pointer(sema_expr_type(ctx, object)) || is_lvalue(ctx, object);
+    Type *object_type = sema_expr_type(ctx, expr->expr_member.object);
+    bool through_ptr = type_is_pointer(object_type);
+    if (through_ptr) object_type = object_type->pointer.base_type;
+
+    if (type_is_slice(object_type)) return false;
+    return through_ptr || is_lvalue(ctx, expr->expr_member.object);
   }
 
   default:
@@ -399,6 +404,10 @@ static bool sema_fold_binary(BinaryOp op, int64_t left, int64_t right, int64_t *
   case BINOP_DIV:
     if (right == 0 || (left == INT64_MIN && right == -1)) return false;
     *result = left / right;
+    return true;
+  case BINOP_MOD:
+    if (right == 0 || (left == INT64_MIN && right == -1)) return false;
+    *result = left % right;
     return true;
 
   case BINOP_BIT_OR:
@@ -1584,6 +1593,15 @@ static Type *sema_pointer_arithmetic(SemaContext *ctx, AstExpr *expr, Type *left
   return ptr_type;
 }
 
+// Reports a literal zero on the right of `/` or `%`.
+static bool sema_check_divisor(SemaContext *ctx, BinaryOp op, AstExpr *right) {
+  int64_t divisor;
+  if ((op != BINOP_DIV && op != BINOP_MOD) || !sema_int_literal(right, &divisor) || divisor != 0) return true;
+
+  sema_error(ctx, right->loc, "Division by zero");
+  return false;
+}
+
 // Checks the operands, converts both to a common type; arithmetic yields that type, comparisons bool.
 static Type *sema_expr_binary(SemaContext *ctx, AstExpr *expr) {
   AstExprBinary *binary_expr = &expr->expr_binary;
@@ -1623,11 +1641,7 @@ static Type *sema_expr_binary(SemaContext *ctx, AstExpr *expr) {
       return type_error;
     }
 
-    int64_t divisor;
-    if (binary_expr->op == BINOP_DIV && sema_int_literal(binary_expr->right, &divisor) && divisor == 0) {
-      sema_error(ctx, binary_expr->right->loc, "Division by zero");
-      return type_error;
-    }
+    if (!sema_check_divisor(ctx, binary_expr->op, binary_expr->right)) return type_error;
 
     // Untyped operands stay untyped so a later consumer can pick the concrete type.
     if (!type_is_untyped(common_type)) {
@@ -1688,13 +1702,14 @@ static Type *sema_expr_binary(SemaContext *ctx, AstExpr *expr) {
     return type_bool;
   }
 
+  case BINOP_MOD:
   case BINOP_BIT_OR:
   case BINOP_BIT_XOR:
   case BINOP_BIT_AND: {
     if (!type_is_integer(left_type) || !type_is_integer(right_type)) {
       sema_error(ctx,
                  expr->loc,
-                 "Bitwise operators require integer operands, got '%s' and '%s'",
+                 "Operator requires integer operands, got '%s' and '%s'",
                  type_display_name(left_type),
                  type_display_name(right_type));
       return type_error;
@@ -1704,11 +1719,13 @@ static Type *sema_expr_binary(SemaContext *ctx, AstExpr *expr) {
     if (!common_type) {
       sema_error(ctx,
                  expr->loc,
-                 "Incompatible types for bitwise operation: '%s' and '%s'",
+                 "Incompatible types for integer operation: '%s' and '%s'",
                  type_display_name(left_type),
                  type_display_name(right_type));
       return type_error;
     }
+
+    if (!sema_check_divisor(ctx, binary_expr->op, binary_expr->right)) return type_error;
 
     if (!type_is_untyped(common_type)) {
       sema_coerce(ctx, &binary_expr->left, common_type);
@@ -1824,7 +1841,46 @@ static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
   return type_error;
 }
 
-// Types `target = value`: the target must be an lvalue that is not an array, and the value converts to its type.
+// Types `target op= value`: the operand rules of `op`, with the result staying in the type of the target.
+static Type *sema_compound_assign(SemaContext *ctx, AstExpr *expr, Type *target_type, Type *value_type) {
+  AstExprAssign *assign_expr = &expr->expr_assign;
+
+  BinaryOp op = assign_expr->compound_op;
+  bool is_additive = op == BINOP_ADD || op == BINOP_SUB;
+  bool is_shift = op == BINOP_SHL || op == BINOP_SHR;
+  bool needs_integer = op == BINOP_MOD || op == BINOP_BIT_AND || op == BINOP_BIT_OR || op == BINOP_BIT_XOR;
+
+  Type *operand_type = target_type;
+  bool valid;
+
+  if (is_additive && type_is_raw_pointer(target_type)) {
+    valid = type_has_storage(target_type->pointer.base_type) && type_is_integer(value_type);
+    operand_type = type_i64;
+  } else if (is_shift) {
+    valid = type_is_integer(target_type) && type_is_integer(value_type);
+    operand_type = type_default(value_type);
+  } else {
+    bool target_fits = needs_integer ? type_is_integer(target_type) : type_is_numeric(target_type);
+    valid = target_fits && type_can_widen_to(value_type, target_type);
+  }
+
+  if (!valid) {
+    sema_error(ctx,
+               expr->loc,
+               "Invalid compound assignment of '%s' to '%s'",
+               type_display_name(value_type),
+               type_display_name(target_type));
+    return type_error;
+  }
+
+  if (!sema_check_divisor(ctx, op, assign_expr->value)) return type_error;
+
+  sema_coerce(ctx, &assign_expr->value, operand_type);
+
+  return target_type;
+}
+
+// Types `target = value` and `target op= value`: the target must be an lvalue that is not an array.
 static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
   AstExprAssign *assign_expr = &expr->expr_assign;
 
@@ -1868,6 +1924,10 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
       sema_error(ctx, expr->loc, "Invalid assignment target: '%s' is not a variable", target->expr_identifier.name);
       return type_error;
     }
+  }
+
+  if (assign_expr->is_compound) {
+    return sema_compound_assign(ctx, expr, target_type, value_type);
   }
 
   if (!type_can_widen_to(value_type, target_type)) {

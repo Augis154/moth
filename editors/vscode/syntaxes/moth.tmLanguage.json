@@ -172,6 +172,10 @@
           "match": "\\.\\*"
         },
         {
+          "name": "keyword.operator.assignment.compound.moth",
+          "match": "<<=|>>=|[+\\-*/%&|^]="
+        },
+        {
           "name": "keyword.operator.logical.moth",
           "match": "&&|\\|\\||!(?!=)"
         },
@@ -197,7 +201,7 @@
         },
         {
           "name": "keyword.operator.arithmetic.moth",
-          "match": "[+\\-*/]"
+          "match": "[+\\-*/%]"
         },
         {
           "name": "keyword.operator.address.moth",

@@ -237,14 +237,16 @@ static void qbe_write_op(FILE *file, const IrModule *module, const IrFunction *f
     return;
   }
 
-  // Binary bitwise operations
+  // Integer-only operations: remainder, bitwise and shifts
+  case IR_OP_MOD:
   case IR_OP_BIT_OR:
   case IR_OP_BIT_XOR:
   case IR_OP_BIT_AND:
   case IR_OP_SHL:
   case IR_OP_SHR: {
-    // Only integers (and pointers) have bitwise operations, so there is no float column
+    // Floats have none of these, so there is no float column
     static const char *op_names[][2] = {
+      [IR_OP_MOD] = {[QBE_KIND_UNSIGNED] = "urem", [QBE_KIND_SIGNED] = "rem"},
       [IR_OP_BIT_OR] = {[QBE_KIND_UNSIGNED] = "or", [QBE_KIND_SIGNED] = "or"},
       [IR_OP_BIT_XOR] = {[QBE_KIND_UNSIGNED] = "xor", [QBE_KIND_SIGNED] = "xor"},
       [IR_OP_BIT_AND] = {[QBE_KIND_UNSIGNED] = "and", [QBE_KIND_SIGNED] = "and"},
@@ -253,7 +255,7 @@ static void qbe_write_op(FILE *file, const IrModule *module, const IrFunction *f
     };
 
     QbeKind kind = qbe_kind(func, instr.arg1);
-    assert(kind != QBE_KIND_FLOAT && "qbe_write_op: bitwise operation on a float");
+    assert(kind != QBE_KIND_FLOAT && "qbe_write_op: integer operation on a float");
 
     fprintf(file,
             "  %%r%u =%c %s %%r%u, %%r%u\n",

@@ -204,7 +204,7 @@ void debug_print_ast_expr(Arena *arena, AstExpr *expr) {
     return;
 
   case AST_EXPR_ASSIGN:
-    printf("(= ");
+    printf("(%s= ", expr->expr_assign.is_compound ? binop_strings[expr->expr_assign.compound_op] : "");
     debug_print_ast_expr(arena, expr->expr_assign.target);
     printf(" ");
     debug_print_ast_expr(arena, expr->expr_assign.value);
@@ -471,6 +471,14 @@ void debug_print_ir_function(IrFunction *func) {
       printf(
         "%zu: r%u:%s = r%u / r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
       continue;
+    case IR_OP_MOD:
+      printf("%zu: r%u:%s = r%u %% r%u\n",
+             i,
+             instr->res.id,
+             reg_type_name(func, instr->res),
+             instr->arg1.id,
+             instr->arg2.id);
+      continue;
 
     // Comparisons; the result is a bool
     case IR_OP_CMP_EQ:
@@ -653,6 +661,7 @@ static const char *binop_strings[BINOP_COUNT] = {
   [BINOP_SUB] = "-",
   [BINOP_MUL] = "*",
   [BINOP_DIV] = "/",
+  [BINOP_MOD] = "%",
 
   [BINOP_EQ] = "==",
   [BINOP_NOT_EQ] = "!=",

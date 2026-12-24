@@ -21,6 +21,7 @@ typedef enum {
   BINOP_SUB,
   BINOP_MUL,
   BINOP_DIV,
+  BINOP_MOD,
 
   BINOP_LESS,
   BINOP_GREATER,
@@ -209,6 +210,9 @@ typedef struct {
 typedef struct {
   AstExpr *target;
   AstExpr *value;
+
+  bool is_compound;
+  BinaryOp compound_op;
 } AstExprAssign;
 
 struct AstExpr_ {

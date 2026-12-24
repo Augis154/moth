@@ -13,6 +13,18 @@
 #define TOKENS_OPERATORS(X) \
   X(TOKEN_ASSIGN, "=")      \
                             \
+  X(TOKEN_PLUS_EQ, "+=")    \
+  X(TOKEN_MINUS_EQ, "-=")   \
+  X(TOKEN_STAR_EQ, "*=")    \
+  X(TOKEN_SLASH_EQ, "/=")   \
+  X(TOKEN_PERCENT_EQ, "%=") \
+                            \
+  X(TOKEN_PIPE_EQ, "|=")    \
+  X(TOKEN_CARET_EQ, "^=")   \
+  X(TOKEN_AMP_EQ, "&=")     \
+  X(TOKEN_SHL_EQ, "<<=")    \
+  X(TOKEN_SHR_EQ, ">>=")    \
+                            \
   X(TOKEN_OR, "||")         \
   X(TOKEN_AND, "&&")        \
                             \
@@ -35,6 +47,7 @@
                             \
   X(TOKEN_STAR, "*")        \
   X(TOKEN_SLASH, "/")       \
+  X(TOKEN_PERCENT, "%")     \
                             \
   X(TOKEN_BANG, "!")        \
   X(TOKEN_TILDE, "~")       \
