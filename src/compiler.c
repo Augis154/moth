@@ -112,7 +112,7 @@ bool compile_file(const char *input_path, const char *output_path) {
   }
 
   IrGenContext ir_ctx;
-  gen_ir_init(&ir_ctx, &comp_unit, &sema_ctx);
+  gen_ir_init(&ir_ctx, &comp_unit, sema_ctx.next_symbol_id);
   gen_ir(&ir_ctx, program);
 
   bool ok = gen_qbe(output_path, ir_ctx.module);

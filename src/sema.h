@@ -56,13 +56,11 @@ typedef struct {
   uint32_t next_symbol_id;
   uint32_t loop_depth;
 
-  Type **expr_types;
+  AstExpr **struct_literals; // Completed once every default value is typed
 } SemaContext;
 
 void sema_init(SemaContext *ctx, CompilationUnit *comp_unit);
 void sema_free(SemaContext *ctx);
-
-Type *sema_expr_type(const SemaContext *ctx, const AstExpr *expr);
 
 Type *sema_expr(SemaContext *ctx, AstExpr *expr);
 Type *sema_expr_hint(SemaContext *ctx, AstExpr *expr, Type *hint);

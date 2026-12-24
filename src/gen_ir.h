@@ -16,7 +16,6 @@ typedef struct LoopLabels_ {
 
 typedef struct {
   CompilationUnit *comp_unit;
-  SemaContext *sema_ctx;
 
   IrModule *module;
   uint32_t current_function_index;
@@ -30,7 +29,7 @@ typedef struct {
   bool block_terminated;
 } IrGenContext;
 
-void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, SemaContext *sema_ctx);
+void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, uint32_t symbol_count);
 void gen_ir_free(IrGenContext *ctx);
 
 void gen_ir(IrGenContext *ctx, AstProgram *program);

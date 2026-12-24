@@ -468,10 +468,6 @@ static IrReg emit_cast_if_needed(IrGenContext *ctx, IrReg value, Type *from_type
 
 static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr);
 
-static inline Type *expr_type(IrGenContext *ctx, AstExpr *expr) {
-  return sema_expr_type(ctx->sema_ctx, expr);
-}
-
 static IrOp get_unary_ir_op(UnaryOp op) {
   switch (op) {
   case UNOP_NEGATE:
@@ -552,7 +548,7 @@ static IrReg emit_expr_literal_string(IrGenContext *ctx, AstExpr *expr) {
 
   IrReg len = emit_int_const(ctx, length, IR_I64);
 
-  return emit_slice_value(ctx, expr_type(ctx, expr), ptr, len);
+  return emit_slice_value(ctx, expr->type, ptr, len);
 }
 
 // The value of an integer, character, bool or null literal.
@@ -601,7 +597,7 @@ static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
     return emit_expr_literal_string(ctx, expr);
   }
 
-  Type *type = expr_type(ctx, expr);
+  Type *type = expr->type;
   IrReg result = new_reg_for(ctx, type);
 
   if (ir_type_is_float(get_ir_type(ctx, type))) {
@@ -630,7 +626,7 @@ static IrReg emit_global_addr(IrGenContext *ctx, Symbol *sym) {
 static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
   AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
 
-  Type *array_type = expr_type(ctx, expr);
+  Type *array_type = expr->type;
   uint32_t length = array_type->array.length;
 
   Type *elem_type = array_type->array.elem_type;
@@ -665,41 +661,23 @@ static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
   return array_addr;
 }
 
-// Whether the literal itself gives a value to the field at `offset`.
-static bool struct_literal_sets_field(const AstExprStructLiteral *struct_literal_expr, uint32_t offset) {
-  for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
-    if (struct_literal_expr->fields[i].offset == offset) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Builds a struct literal in a new stack slot and yields its address. An omitted field is its default, or zero.
+// Builds a struct literal in a new stack slot and yields its address. A field it does not list is zero.
 static IrReg emit_expr_struct_literal(IrGenContext *ctx, AstExpr *expr) {
   AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
 
-  Type *struct_type = expr_type(ctx, expr);
+  Type *struct_type = expr->type;
 
   IrReg struct_addr = queue_entry_alloc(ctx, struct_type);
 
   // Zeroes the padding too
   emit_zero(ctx, struct_addr, struct_type);
 
-  for (uint32_t i = 0; i < struct_type->structure.field_count; i++) {
-    TypeField *field = &struct_type->structure.fields[i];
-    if (!field->default_value || struct_literal_sets_field(struct_literal_expr, field->offset)) continue;
-
-    IrReg field_addr = emit_addr_offset(ctx, struct_addr, field->offset);
-    emit_store(ctx, emit_expr(ctx, field->default_value), field_addr, field->type);
-  }
-
-  // The literal's own fields, evaluated in the order they are written
+  // In the order sema lists them: the defaults, then the written fields
   for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
     AstExprStructLiteralField *field = &struct_literal_expr->fields[i];
     IrReg value = emit_expr(ctx, field->value);
     IrReg field_addr = emit_addr_offset(ctx, struct_addr, field->offset);
-    emit_store(ctx, value, field_addr, expr_type(ctx, field->value));
+    emit_store(ctx, value, field_addr, field->value->type);
   }
 
   return struct_addr;
@@ -710,7 +688,7 @@ static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr 
   IrReg target = emit_expr(ctx, target_expr);
   IrReg index = emit_expr(ctx, index_expr);
 
-  Type *target_type = expr_type(ctx, target_expr);
+  Type *target_type = target_expr->type;
 
   if (type_is_slice(target_type)) {
     uint32_t slice_ptr_offset = SLICE_PTR_FIELD(target_type).offset;
@@ -760,8 +738,8 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
 
   AstExprSlice *slice_expr = &expr->expr_slice;
 
-  Type *slice_type = expr_type(ctx, expr);
-  Type *target_type = expr_type(ctx, slice_expr->target);
+  Type *slice_type = expr->type;
+  Type *target_type = slice_expr->target->type;
   assert(type_is_indexable(target_type) && "sema allows only indexable types to be sliced");
 
   bool is_array = type_is_array(target_type);
@@ -798,7 +776,7 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
 // An argument's ABI type comes from its register, so an aggregate address has to be typed as the aggregate
 static IrReg emit_call_arg(IrGenContext *ctx, AstExpr *expr) {
   IrReg value = emit_expr(ctx, expr);
-  return retype_reg(ctx, value, get_ir_type(ctx, expr_type(ctx, expr)));
+  return retype_reg(ctx, value, get_ir_type(ctx, expr->type));
 }
 
 static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
@@ -811,24 +789,13 @@ static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
 
   const TypeFunction *func_type = &callee_sym->type->function;
 
-  uint32_t capacity = func_type->param_count + call_expr->arg_count;
-  IrReg *args = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * capacity);
-  uint32_t arg_count = 0;
-
-  if (call_expr->receiver) {
-    args[arg_count++] = emit_call_arg(ctx, call_expr->receiver);
-  }
+  IrReg *args = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * call_expr->arg_count);
 
   for (uint32_t i = 0; i < call_expr->arg_count; i++) {
-    args[arg_count++] = emit_call_arg(ctx, call_expr->args[i]);
+    args[i] = emit_call_arg(ctx, call_expr->args[i]);
   }
 
-  // Parameters the call left out take their defaults
-  for (; arg_count < func_type->param_count; arg_count++) {
-    args[arg_count] = emit_call_arg(ctx, callee_sym->decl->decl_function.params[arg_count].default_value);
-  }
-
-  IrReg result = new_reg_for(ctx, expr_type(ctx, expr));
+  IrReg result = new_reg_for(ctx, expr->type);
 
   emit_ir_instr(ctx,
                 IR_OP_CALL,
@@ -836,7 +803,7 @@ static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
                 .call = {
                   .callee = callee_sym->name,
                   .args = args,
-                  .arg_count = arg_count,
+                  .arg_count = call_expr->arg_count,
                   .is_variadic = func_type->is_variadic,
                   .fixed_count = func_type->param_count,
                 });
@@ -850,7 +817,7 @@ static IrReg emit_expr_unary(IrGenContext *ctx, AstExpr *expr) {
   AstExprUnary *unary_expr = &expr->expr_unary;
 
   IrReg operand = emit_expr(ctx, unary_expr->operand);
-  IrReg result = new_reg_for(ctx, expr_type(ctx, expr));
+  IrReg result = new_reg_for(ctx, expr->type);
 
   emit_ir_instr(ctx, get_unary_ir_op(unary_expr->op), .res = result, .arg1 = operand);
 
@@ -863,8 +830,8 @@ static IrReg emit_pointer_arithmetic(IrGenContext *ctx, AstExpr *expr) {
 
   AstExpr *left_expr = binary_expr->left;
   AstExpr *right_expr = binary_expr->right;
-  Type *left_type = expr_type(ctx, left_expr);
-  Type *right_type = expr_type(ctx, right_expr);
+  Type *left_type = left_expr->type;
+  Type *right_type = right_expr->type;
 
   IrReg left = emit_expr(ctx, left_expr);
   IrReg right = emit_expr(ctx, right_expr);
@@ -911,14 +878,14 @@ static IrReg emit_expr_binary(IrGenContext *ctx, AstExpr *expr) {
 
   BinaryOp op = binary_expr->op;
   bool is_arithmetic = op == BINOP_ADD || op == BINOP_SUB;
-  if (is_arithmetic && (type_is_raw_pointer(expr_type(ctx, binary_expr->left)) ||
-                        type_is_raw_pointer(expr_type(ctx, binary_expr->right)))) {
+  if (is_arithmetic &&
+      (type_is_raw_pointer(binary_expr->left->type) || type_is_raw_pointer(binary_expr->right->type))) {
     return emit_pointer_arithmetic(ctx, expr);
   }
 
   IrReg left = emit_expr(ctx, binary_expr->left);
   IrReg right = emit_expr(ctx, binary_expr->right);
-  IrReg result = new_reg_for(ctx, expr_type(ctx, expr));
+  IrReg result = new_reg_for(ctx, expr->type);
 
   emit_ir_instr(ctx, get_binary_ir_op(binary_expr->op), .res = result, .arg1 = left, .arg2 = right);
 
@@ -935,7 +902,7 @@ static IrReg emit_expr_logical(IrGenContext *ctx, AstExpr *expr) {
 
   IrLabel right_label = new_label(ctx);
   IrLabel end_label = new_label(ctx);
-  IrReg result = new_reg_for(ctx, expr_type(ctx, expr));
+  IrReg result = new_reg_for(ctx, expr->type);
 
   IrReg left = emit_expr(ctx, logical_expr->left);
 
@@ -972,7 +939,7 @@ static IrReg emit_expr_cast(IrGenContext *ctx, AstExpr *expr) {
   AstExpr *operand_expr = expr->expr_cast.operand;
   IrReg operand = emit_expr(ctx, operand_expr);
 
-  return emit_cast_if_needed(ctx, operand, expr_type(ctx, operand_expr), expr_type(ctx, expr));
+  return emit_cast_if_needed(ctx, operand, operand_expr->type, expr->type);
 }
 
 // Stores the value through the address of the target and yields it. A compound assignment combines it with the
@@ -988,7 +955,7 @@ static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   IrReg target_addr = emit_place_addr(ctx, target_expr);
   IrReg value = emit_expr(ctx, value_expr);
 
-  Type *target_type = expr_type(ctx, target_expr);
+  Type *target_type = target_expr->type;
   if (assign_expr->is_compound) {
     IrReg current = emit_load(ctx, target_addr, target_type);
 
@@ -1020,7 +987,7 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
   case AST_EXPR_DEREF:
   case AST_EXPR_SUBSCRIPT:
   case AST_EXPR_MEMBER:
-    return emit_load(ctx, emit_place_addr(ctx, expr), expr_type(ctx, expr));
+    return emit_load(ctx, emit_place_addr(ctx, expr), expr->type);
 
   case AST_EXPR_ARRAY_LITERAL:
     return emit_expr_array_literal(ctx, expr);
@@ -1279,22 +1246,9 @@ static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Typ
   if (expr->kind == AST_EXPR_STRUCT_LITERAL) {
     const AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
 
-    for (uint32_t i = 0; i < type->structure.field_count; i++) {
-      TypeField *field = &type->structure.fields[i];
-      if (!field->default_value || struct_literal_sets_field(struct_literal_expr, field->offset)) continue;
-
-      write_constant(ctx, data, offset + field->offset, field->type, field->default_value);
-    }
-
     for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
       const AstExprStructLiteralField *field = &struct_literal_expr->fields[i];
-      TypeField *type_field = NULL;
-
-      for (uint32_t j = 0; j < type->structure.field_count; j++) {
-        if (type->structure.fields[j].offset == field->offset) type_field = &type->structure.fields[j];
-      }
-
-      write_constant(ctx, data, offset + field->offset, type_field->type, field->value);
+      write_constant(ctx, data, offset + field->offset, field->value->type, field->value);
     }
     return;
   }
@@ -1423,9 +1377,8 @@ static void emit_decl(IrGenContext *ctx, AstDecl *decl) {
 
 // IR generation public functions
 
-void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, SemaContext *sema_ctx) {
+void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, uint32_t symbol_count) {
   ctx->comp_unit = comp_unit;
-  ctx->sema_ctx = sema_ctx;
 
   ctx->module = NULL;
   ctx->current_function_index = 0;
@@ -1437,7 +1390,7 @@ void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, SemaContext *sem
 
   ctx->entry_allocs = NULL;
   ctx->symbol_to_slot = NULL;
-  da_set_len(ctx->symbol_to_slot, ctx->sema_ctx->next_symbol_id);
+  da_set_len(ctx->symbol_to_slot, symbol_count);
   for (size_t i = 0; i < da_len(ctx->symbol_to_slot); i++) {
     ctx->symbol_to_slot[i] = IR_NULL_REG;
   }

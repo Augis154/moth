@@ -146,8 +146,8 @@ typedef struct {
 } AstExprStructLiteralField;
 
 typedef struct {
-  AstType *type; // NULL when the struct type comes from context
-  AstExprStructLiteralField *fields;
+  AstType *type;                     // NULL when the struct type comes from context
+  AstExprStructLiteralField *fields; // Sema adds the omitted fields that have a default, ahead of the written ones
   uint32_t field_count;
 } AstExprStructLiteral;
 
@@ -178,10 +178,9 @@ typedef struct {
 
 typedef struct {
   AstExpr *callee;
-  AstExpr **args;
+  AstExpr **args; // Sema adds the receiver of a method call and the defaults of omitted parameters
   uint32_t arg_count;
-  Symbol *symbol;    // Filled in by sema
-  AstExpr *receiver; // Filled in by sema for method calls
+  Symbol *symbol; // Filled in by sema
 } AstExprCall;
 
 typedef struct {
@@ -217,8 +216,8 @@ typedef struct {
 
 struct AstExpr_ {
   AstExprKind kind;
-  uint32_t id;
   SourceLoc loc;
+  Type *type; // Filled in by sema
 
   union {
     AstExprLiteral expr_literal;
@@ -295,7 +294,6 @@ typedef struct {
 
 struct AstStmt_ {
   AstStmtKind kind;
-  uint32_t id;
   SourceLoc loc;
 
   union {
@@ -372,7 +370,6 @@ typedef struct {
 
 struct AstDecl_ {
   AstDeclKind kind;
-  uint32_t id;
   SourceLoc loc;
 
   union {
@@ -417,7 +414,6 @@ typedef struct {
 
 struct AstType_ {
   AstTypeKind kind;
-  uint32_t id;
   SourceLoc loc;
 
   union {
@@ -440,10 +436,5 @@ AstExpr *ast_expr_new(Arena *arena, AstExprKind kind, SourceLoc loc);
 AstStmt *ast_stmt_new(Arena *arena, AstStmtKind kind, SourceLoc loc);
 AstDecl *ast_decl_new(Arena *arena, AstDeclKind kind, SourceLoc loc);
 AstType *ast_type_new(Arena *arena, AstTypeKind kind, SourceLoc loc);
-
-uint32_t ast_expr_count(void);
-uint32_t ast_stmt_count(void);
-uint32_t ast_decl_count(void);
-uint32_t ast_type_count(void);
 
 #endif // AST_H
