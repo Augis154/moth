@@ -108,15 +108,6 @@ static IrDataId get_data_id(IrGenContext *ctx, uint8_t *bytes, uint32_t size, ui
   return (IrDataId){(uint32_t)da_len(module->data) - 1};
 }
 
-// Appends the data item of a global; unlike string data, it is never shared.
-static IrDataId add_global_data(IrGenContext *ctx, const char *name, const uint8_t *bytes, uint32_t size,
-                                uint32_t alignment) {
-  IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment};
-  da_append(ctx->module->data, data);
-
-  return (IrDataId){(uint32_t)da_len(ctx->module->data) - 1};
-}
-
 static IrType get_ir_type(IrGenContext *ctx, Type *type) {
   assert(type && "expression has no type; sema did not analyse it");
 
@@ -597,24 +588,34 @@ static double literal_float_value(const AstExprLiteral *literal_expr) {
   return (double)literal_int_value(literal_expr);
 }
 
-// Writes the bytes of a constant initializer of `type` into `bytes`, which is zeroed.
-static void write_constant(uint8_t *bytes, Type *type, const AstExpr *expr) {
+// Writes a constant initializer of `type` at `offset` of `data`, whose bytes are zeroed.
+static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type, const AstExpr *expr) {
   if (expr->kind == AST_EXPR_CAST) {
-    write_constant(bytes, type, expr->expr_cast.operand);
+    write_constant(ctx, data, offset, type, expr->expr_cast.operand);
     return;
   }
 
   if (expr->kind == AST_EXPR_STRUCT_LITERAL) {
     for (uint32_t i = 0; i < type->structure.field_count; i++) {
       TypeField *field = &type->structure.fields[i];
-      if (field->default_value) write_constant(bytes + field->offset, field->type, field->default_value);
+      if (field->default_value) write_constant(ctx, data, offset + field->offset, field->type, field->default_value);
     }
     return;
   }
 
   const AstExprLiteral *literal_expr = &expr->expr_literal;
+  uint8_t *bytes = (uint8_t *)data->bytes + offset;
 
-  if (type_is_float(type)) {
+  if (literal_expr->kind == AST_LITERAL_STRING) {
+    uint32_t length = literal_expr->string_value.length;
+    int64_t len = length;
+    IrReloc reloc = {
+      .offset = offset + SLICE_PTR_FIELD(type).offset,
+      .target = get_string_data_id(ctx, literal_expr->string_value.data, length),
+    };
+    da_append(data->relocs, reloc);
+    memcpy(bytes + SLICE_LEN_FIELD(type).offset, &len, sizeof(len));
+  } else if (type_is_float(type)) {
     double value = literal_float_value(literal_expr);
     float narrow = (float)value;
     memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
@@ -1349,14 +1350,14 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
   }
 
   Type *type = global_var_decl->symbol->type;
+  IrData data = {.name = global_var_decl->symbol->name, .size = type->size, .alignment = type->alignment};
 
-  uint8_t *bytes = NULL;
   if (global_var_decl->init) {
-    bytes = arena_calloc(&ctx->comp_unit->arena, type->size);
-    write_constant(bytes, type, global_var_decl->init);
+    data.bytes = arena_calloc(&ctx->comp_unit->arena, type->size);
+    write_constant(ctx, &data, 0, type, global_var_decl->init);
   }
 
-  add_global_data(ctx, global_var_decl->symbol->name, bytes, type->size, type->alignment);
+  da_append(ctx->module->data, data);
 }
 
 // Emits a function: parameters become registers (or slots), then the body, then the entry-block allocations.
@@ -1474,6 +1475,10 @@ void gen_ir_free(IrGenContext *ctx) {
 
   for (size_t i = 0; i < da_len(ctx->module->aggregates); i++) {
     da_free(ctx->module->aggregates[i].fields);
+  }
+
+  for (size_t i = 0; i < da_len(ctx->module->data); i++) {
+    da_free(ctx->module->data[i].relocs);
   }
 
   da_free(ctx->module->data);

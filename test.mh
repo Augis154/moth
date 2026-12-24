@@ -16,9 +16,9 @@ fn Point.print(self: Point) {
 var num: i32 = 42;
 var global: Point = .{};
 
-fn main(): i64 {
-  var str: []u8 = "Hello, World!";
+var str: []u8 = "Hello, World!";
 
+fn main(): i64 {
   printf("%s\n".ptr, str.ptr);
 
   var p1: Point = .{ x: 10, y: 20.5 };

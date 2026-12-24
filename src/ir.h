@@ -175,12 +175,21 @@ typedef struct {
   IrAggField *fields;
 } IrAggregate;
 
+// An 8-byte slot of a data item that holds the address of another one
+typedef struct {
+  uint32_t offset;
+  IrDataId target;
+} IrReloc;
+
 // A named blob of initialized memory, emitted as a QBE `data` item
 typedef struct {
   const char *name;
   const uint8_t *bytes;
   uint32_t size; // In bytes, without any terminator that bytes carries
   uint32_t alignment;
+
+  IrReloc *relocs; // In order of offset
+
   bool is_const; // Read-only data
   bool is_extern;
 } IrData;

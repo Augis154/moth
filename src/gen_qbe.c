@@ -425,7 +425,18 @@ static void qbe_write_aggregates(FILE *file, const IrModule *module) {
   }
 }
 
-// Writes `data $name = align N { ... }` for every data item: its bytes, or `z SIZE` when it is zeroed.
+// Writes the bytes from `start` up to `end` as a `b` item.
+static void qbe_write_bytes(FILE *file, const uint8_t *bytes, uint32_t start, uint32_t end) {
+  if (start == end) return;
+
+  fprintf(file, "b ");
+  for (uint32_t i = start; i < end; i++) {
+    fprintf(file, "%d ", bytes[i]);
+  }
+  fprintf(file, ", ");
+}
+
+// Writes `data $name = align N { ... }` for every data item: its bytes and addresses, or `z SIZE` when it is zeroed.
 static void qbe_write_data(FILE *file, const IrModule *module) {
   for (size_t i = 0; i < da_len(module->data); i++) {
     const IrData *data = &module->data[i];
@@ -437,10 +448,14 @@ static void qbe_write_data(FILE *file, const IrModule *module) {
     if (data->bytes == NULL) {
       fprintf(file, "z %u ", data->size);
     } else {
-      fprintf(file, "b ");
-      for (size_t j = 0; j < data->size; j++) {
-        fprintf(file, "%d ", data->bytes[j]);
+      uint32_t written = 0;
+      for (size_t j = 0; j < da_len(data->relocs); j++) {
+        IrReloc reloc = data->relocs[j];
+        qbe_write_bytes(file, data->bytes, written, reloc.offset);
+        fprintf(file, "l $%s, ", module->data[reloc.target.id].name);
+        written = reloc.offset + 8;
       }
+      qbe_write_bytes(file, data->bytes, written, data->size);
     }
 
     fprintf(file, "}\n");

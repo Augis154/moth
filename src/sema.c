@@ -2595,14 +2595,6 @@ static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
 
 // Check: function bodies
 
-static void sema_check_global_var(SemaContext *ctx, AstDecl *decl) {
-  const AstDeclGlobalVar *var_decl = &decl->decl_global_var;
-
-  if (var_decl->init && type_is_slice(var_decl->symbol->type)) {
-    sema_error(ctx, var_decl->init->loc, "Global slices cannot have an initializer yet");
-  }
-}
-
 // Declares the parameters in a new scope and analyses the function body.
 static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
   AstDeclFunction *func_decl = &decl->decl_function;
@@ -2641,10 +2633,7 @@ static void sema_check_decl(SemaContext *ctx, AstDecl *decl) {
   switch (decl->kind) {
   case AST_DECL_INVALID:
   case AST_DECL_STRUCT:
-    break;
-
   case AST_DECL_GLOBAL_VAR:
-    sema_check_global_var(ctx, decl);
     break;
 
   case AST_DECL_FUNCTION:
