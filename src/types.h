@@ -39,6 +39,7 @@ typedef enum {
 
   // Kinds built from other types
   TYPE_KIND_POINTER,
+  TYPE_KIND_RAW_POINTER,
   TYPE_KIND_ARRAY,
   TYPE_KIND_SLICE,
   TYPE_KIND_STRUCT,
@@ -117,11 +118,13 @@ bool type_is_unsigned_integer(Type *type);
 bool type_is_float(Type *type);
 bool type_is_numeric(Type *type);
 bool type_is_pointer(Type *type);
+bool type_is_raw_pointer(Type *type);
+bool type_is_any_pointer(Type *type);
 bool type_is_array(Type *type);
 bool type_is_slice(Type *type);
 bool type_is_struct(Type *type);
-// An array or a slice: something that can be indexed and sliced
-bool type_is_array_like(Type *type);
+// An array, a slice or a raw pointer to sized elements: something that can be indexed and sliced
+bool type_is_indexable(Type *type);
 // A struct or a slice: something with named fields
 bool type_has_fields(Type *type);
 // Values that are handled by the address of their storage instead of being loaded into a register
@@ -155,6 +158,8 @@ Type *type_common(Type *a, Type *b);
 // Building and deriving types
 // Builds the type `*base`
 Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type);
+// Builds the type `[*]base`
+Type *type_raw_pointer_to(CompilationUnit *comp_unit, Type *base_type);
 // Builds the type `[length]element`
 Type *type_array_of(CompilationUnit *comp_unit, Type *elem_type, uint32_t length);
 // Builds the type `[]element`

@@ -385,6 +385,7 @@ typedef enum {
 
   AST_TYPE_NAMED,
   AST_TYPE_POINTER,
+  AST_TYPE_RAW_POINTER,
   AST_TYPE_ARRAY,
   AST_TYPE_SLICE,
 } AstTypeKind;
@@ -396,6 +397,10 @@ typedef struct {
 typedef struct {
   AstType *base_type;
 } AstTypePointer;
+
+typedef struct {
+  AstType *base_type;
+} AstTypeRawPointer;
 
 typedef struct {
   AstType *elem_type;
@@ -414,6 +419,7 @@ struct AstType_ {
   union {
     AstTypeNamed type_named;
     AstTypePointer type_pointer;
+    AstTypeRawPointer type_raw_pointer;
     AstTypeArray type_array;
     AstTypeSlice type_slice;
   };

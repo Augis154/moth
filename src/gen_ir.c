@@ -146,6 +146,7 @@ static IrType get_ir_type(IrGenContext *ctx, Type *type) {
     return IR_PTR;
 
   case TYPE_KIND_POINTER:
+  case TYPE_KIND_RAW_POINTER:
     return IR_PTR;
 
   case TYPE_KIND_ARRAY:
@@ -792,7 +793,7 @@ static IrReg emit_expr_subscript(IrGenContext *ctx, AstExpr *expr) {
   return emit_load(ctx, elem_addr, expr_type(ctx, expr));
 }
 
-// Emits `xs[start:end]` for an array or a slice; a missing start is 0 and a missing end is the length of `xs`.
+// Emits `xs[start:end]` for an array, a slice or a `[*]T`; a missing start is 0 and a missing end is the length.
 static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_slice: expr is NULL");
 
@@ -800,7 +801,7 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
 
   Type *slice_type = expr_type(ctx, expr);
   Type *target_type = expr_type(ctx, slice_expr->target);
-  assert(type_is_array_like(target_type) && "sema allows only arrays and slices to be sliced");
+  assert(type_is_indexable(target_type) && "sema allows only indexable types to be sliced");
 
   bool is_array = type_is_array(target_type);
 
@@ -919,8 +920,8 @@ static IrReg emit_pointer_arithmetic(IrGenContext *ctx, AstExpr *expr) {
   IrReg left = emit_expr(ctx, left_expr);
   IrReg right = emit_expr(ctx, right_expr);
 
-  bool left_is_ptr = type_is_pointer(left_type);
-  bool right_is_ptr = type_is_pointer(right_type);
+  bool left_is_ptr = type_is_raw_pointer(left_type);
+  bool right_is_ptr = type_is_raw_pointer(right_type);
 
   Type *ptr_type = left_is_ptr ? left_type : right_type;
   int64_t elem_size = ptr_type->pointer.base_type->size;
@@ -961,8 +962,8 @@ static IrReg emit_expr_binary(IrGenContext *ctx, AstExpr *expr) {
 
   BinaryOp op = binary_expr->op;
   bool is_arithmetic = op == BINOP_ADD || op == BINOP_SUB;
-  if (is_arithmetic &&
-      (type_is_pointer(expr_type(ctx, binary_expr->left)) || type_is_pointer(expr_type(ctx, binary_expr->right)))) {
+  if (is_arithmetic && (type_is_raw_pointer(expr_type(ctx, binary_expr->left)) ||
+                        type_is_raw_pointer(expr_type(ctx, binary_expr->right)))) {
     return emit_pointer_arithmetic(ctx, expr);
   }
 

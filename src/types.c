@@ -75,6 +75,15 @@ bool type_is_pointer(Type *type) {
   return type->kind == TYPE_KIND_POINTER;
 }
 
+bool type_is_raw_pointer(Type *type) {
+  if (!type) return false;
+  return type->kind == TYPE_KIND_RAW_POINTER;
+}
+
+bool type_is_any_pointer(Type *type) {
+  return type_is_pointer(type) || type_is_raw_pointer(type);
+}
+
 bool type_is_array(Type *type) {
   if (!type) return false;
   return type->kind == TYPE_KIND_ARRAY;
@@ -90,7 +99,8 @@ bool type_is_struct(Type *type) {
   return type->kind == TYPE_KIND_STRUCT;
 }
 
-bool type_is_array_like(Type *type) {
+bool type_is_indexable(Type *type) {
+  if (type_is_raw_pointer(type)) return type_has_storage(type->pointer.base_type);
   return type_is_array(type) || type_is_slice(type);
 }
 
@@ -146,6 +156,7 @@ const char *type_display_name(Type *type) {
   case TYPE_KIND_VOID:
   case TYPE_KIND_UNDEF:
   case TYPE_KIND_POINTER:
+  case TYPE_KIND_RAW_POINTER:
   case TYPE_KIND_ARRAY:
   case TYPE_KIND_SLICE:
   case TYPE_KIND_STRUCT:
@@ -186,6 +197,7 @@ bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
   case TYPE_KIND_UNTYPED_FLOAT:
   case TYPE_KIND_NULL:
   case TYPE_KIND_POINTER:
+  case TYPE_KIND_RAW_POINTER:
   case TYPE_KIND_ARRAY:
   case TYPE_KIND_SLICE:
   case TYPE_KIND_STRUCT:
@@ -204,13 +216,13 @@ bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
 bool type_is_comparable(Type *type) {
   if (!type) return false;
   if (type == type_error) return true;
-  return type_is_numeric(type) || type_is_bool(type) || type_is_pointer(type) || type == type_null;
+  return type_is_numeric(type) || type_is_bool(type) || type_is_any_pointer(type) || type == type_null;
 }
 
 bool type_is_orderable(Type *type) {
   if (!type) return false;
   if (type == type_error) return true;
-  return type_is_numeric(type) || type_is_pointer(type);
+  return type_is_numeric(type) || type_is_raw_pointer(type);
 }
 
 // Relations between types
@@ -220,7 +232,8 @@ bool type_equals(Type *a, Type *b) {
   if (!a || !b) return false;
   if (a == type_error || b == type_error) return true;
 
-  if (type_is_pointer(a) && type_is_pointer(b)) {
+  // `*T` and `[*]T` are different types, so the kinds must match too
+  if (type_is_any_pointer(a) && a->kind == b->kind) {
     return type_equals(a->pointer.base_type, b->pointer.base_type);
   }
 
@@ -240,7 +253,7 @@ bool type_can_widen_to(Type *from_type, Type *to_type) {
   if (!from_type || !to_type) return false;
   if (type_equals(from_type, to_type)) return true;
 
-  if (from_type == type_null) return type_is_pointer(to_type);
+  if (from_type == type_null) return type_is_any_pointer(to_type);
   if (to_type == type_null) return false;
 
   if (to_type == type_untyped_int) return false;
@@ -263,14 +276,14 @@ bool type_can_widen_to(Type *from_type, Type *to_type) {
   }
 
   // Any pointer converts implicitly to `*void`; the way back needs an explicit cast.
-  if (type_is_pointer(from_type) && type_is_pointer(to_type)) {
+  if (type_is_any_pointer(from_type) && type_is_any_pointer(to_type)) {
     return type_is_void(to_type->pointer.base_type);
   }
 
-  // An array converts to a pointer to its elements (or to `*void`); it is already represented by its address.
-  if (type_is_array(from_type) && type_is_pointer(to_type)) {
-    return type_is_void(to_type->pointer.base_type) ||
-           type_equals(from_type->array.elem_type, to_type->pointer.base_type);
+  // An array converts to a `[*]T` pointer to its elements (or to `*void`); it is already represented by its address.
+  if (type_is_array(from_type) && type_is_any_pointer(to_type)) {
+    if (type_is_void(to_type->pointer.base_type)) return true;
+    return type_is_raw_pointer(to_type) && type_equals(from_type->array.elem_type, to_type->pointer.base_type);
   }
 
   if (type_is_array(from_type) && type_is_slice(to_type)) {
@@ -283,14 +296,14 @@ bool type_can_widen_to(Type *from_type, Type *to_type) {
 Type *type_common(Type *a, Type *b) {
   if (a == b) return a;
 
-  if (type_is_pointer(a) && type_is_pointer(b)) {
+  if (type_is_any_pointer(a) && type_is_any_pointer(b)) {
     if (type_can_widen_to(a, b)) return b;
     if (type_can_widen_to(b, a)) return a;
     return NULL;
   }
 
-  if (a == type_null && type_is_pointer(b)) return b;
-  if (b == type_null && type_is_pointer(a)) return a;
+  if (a == type_null && type_is_any_pointer(b)) return b;
+  if (b == type_null && type_is_any_pointer(a)) return a;
 
   if (!type_is_numeric(a) || !type_is_numeric(b)) return NULL;
 
@@ -302,14 +315,14 @@ Type *type_common(Type *a, Type *b) {
 
 // Building and deriving types
 
-Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type) {
-  size_t name_len = strlen(base_type->name) + 2;
+static Type *new_pointer_type(CompilationUnit *comp_unit, TypeKind kind, const char *prefix, Type *base_type) {
+  size_t name_len = strlen(prefix) + strlen(base_type->name) + 1;
   char *name = arena_alloc(&comp_unit->arena, name_len);
-  snprintf(name, name_len, "*%s", base_type->name);
+  snprintf(name, name_len, "%s%s", prefix, base_type->name);
 
   Type *ptr_type = arena_alloc(&comp_unit->arena, sizeof(Type));
   *ptr_type = (Type){
-    .kind = TYPE_KIND_POINTER,
+    .kind = kind,
     .name = name,
     .size = 8,
     .alignment = 8,
@@ -317,6 +330,14 @@ Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type) {
   };
 
   return ptr_type;
+}
+
+Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type) {
+  return new_pointer_type(comp_unit, TYPE_KIND_POINTER, "*", base_type);
+}
+
+Type *type_raw_pointer_to(CompilationUnit *comp_unit, Type *base_type) {
+  return new_pointer_type(comp_unit, TYPE_KIND_RAW_POINTER, "[*]", base_type);
 }
 
 Type *type_array_of(CompilationUnit *comp_unit, Type *elem_type, uint32_t length) {
@@ -350,7 +371,7 @@ Type *type_slice_of(CompilationUnit *comp_unit, Type *elem_type) {
   const char *len_name = st_intern(&comp_unit->intern_table, "len");
 
   SliceType *slice = arena_alloc(&comp_unit->arena, sizeof(SliceType));
-  Type *ptr_type = type_pointer_to(comp_unit, elem_type);
+  Type *ptr_type = type_raw_pointer_to(comp_unit, elem_type);
 
   slice->fields[SLICE_PTR_INDEX] = (TypeField){.name = ptr_name, .type = ptr_type, .offset = 0};
   slice->fields[SLICE_LEN_INDEX] = (TypeField){.name = len_name, .type = type_i64, .offset = type_void_ptr->size};
@@ -367,9 +388,11 @@ Type *type_slice_of(CompilationUnit *comp_unit, Type *elem_type) {
 }
 
 Type *type_elem(Type *type) {
-  assert(type_is_array_like(type) && "type_elem: type is neither an array nor a slice");
+  assert(type_is_indexable(type) && "type_elem: type is not indexable");
 
-  return type_is_array(type) ? type->array.elem_type : SLICE_ELEM_TYPE(type);
+  if (type_is_raw_pointer(type)) return type->pointer.base_type;
+  if (type_is_array(type)) return type->array.elem_type;
+  return SLICE_ELEM_TYPE(type);
 }
 
 Type *type_default(Type *type) {

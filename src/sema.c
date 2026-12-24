@@ -242,7 +242,8 @@ static bool is_lvalue(const SemaContext *ctx, const AstExpr *expr) {
 
   case AST_EXPR_SUBSCRIPT: {
     const AstExpr *target = expr->expr_subscript.target;
-    return type_is_slice(sema_expr_type(ctx, target)) || is_lvalue(ctx, target);
+    Type *target_type = sema_expr_type(ctx, target);
+    return type_is_slice(target_type) || type_is_raw_pointer(target_type) || is_lvalue(ctx, target);
   }
   case AST_EXPR_MEMBER: {
     const AstExpr *object = expr->expr_member.object;
@@ -1009,7 +1010,7 @@ static Type *sema_expr_deref(SemaContext *ctx, AstExpr *expr) {
   return operand_type->pointer.base_type;
 }
 
-// Types `xs[i]`: the target must be an array or a slice and the index an integer, which is converted to i64.
+// Types `xs[i]`: the target must be an array, a slice or a `[*]T` and the index an integer, which is converted to i64.
 static Type *sema_expr_subscript(SemaContext *ctx, AstExpr *expr) {
   AstExprSubscript *subscript_expr = &expr->expr_subscript;
 
@@ -1020,8 +1021,8 @@ static Type *sema_expr_subscript(SemaContext *ctx, AstExpr *expr) {
     return type_error;
   }
 
-  if (!type_is_array_like(target_type)) {
-    sema_error(ctx, expr->loc, "Cannot subscript non-array type '%s'", type_display_name(target_type));
+  if (!type_is_indexable(target_type)) {
+    sema_error(ctx, expr->loc, "Cannot subscript type '%s'", type_display_name(target_type));
     return type_error;
   }
 
@@ -1069,7 +1070,7 @@ static bool sema_slice_bound(SemaContext *ctx, AstExpr **slot, const char *which
 
 // Reports constant bounds that are negative, past the end of an array, or out of order. Returns false after an error.
 static bool sema_check_slice_bounds(SemaContext *ctx, AstExpr *expr, Type *target_type) {
-  assert(type_is_array_like(target_type) && "sema_check_slice_bounds: target is neither an array nor a slice");
+  assert(type_is_indexable(target_type) && "sema_check_slice_bounds: target is not indexable");
 
   AstExprSlice *slice_expr = &expr->expr_slice;
 
@@ -1109,7 +1110,7 @@ static bool sema_check_slice_bounds(SemaContext *ctx, AstExpr *expr, Type *targe
   return true;
 }
 
-// Types `xs[start:end]`: the target must be an array or a slice and each bound that is present an integer, which is
+// Types `xs[start:end]`: the target must be an array, a slice or a `[*]T`, which needs `end`. Bounds are integers,
 // converted to i64. The result is a slice of the same element type.
 static Type *sema_expr_slice(SemaContext *ctx, AstExpr *expr) {
   AstExprSlice *slice_expr = &expr->expr_slice;
@@ -1120,8 +1121,13 @@ static Type *sema_expr_slice(SemaContext *ctx, AstExpr *expr) {
     return type_error;
   }
 
-  if (!type_is_array_like(target_type)) {
-    sema_error(ctx, expr->loc, "Cannot slice non-array type '%s'", type_display_name(target_type));
+  if (!type_is_indexable(target_type)) {
+    sema_error(ctx, expr->loc, "Cannot slice type '%s'", type_display_name(target_type));
+    return type_error;
+  }
+
+  if (type_is_raw_pointer(target_type) && !slice_expr->end) {
+    sema_error(ctx, expr->loc, "Slicing '%s' needs an end index", type_display_name(target_type));
     return type_error;
   }
 
@@ -1238,6 +1244,7 @@ static Type *variadic_promoted_type(Type *type) {
     return type_f64;
 
   case TYPE_KIND_POINTER:
+  case TYPE_KIND_RAW_POINTER:
     return type;
 
   case TYPE_KIND_STRUCT:
@@ -1531,8 +1538,8 @@ static Type *sema_pointer_arithmetic(SemaContext *ctx, AstExpr *expr, Type *left
   AstExprBinary *binary_expr = &expr->expr_binary;
 
   BinaryOp op = binary_expr->op;
-  bool left_is_ptr = type_is_pointer(left_type);
-  bool right_is_ptr = type_is_pointer(right_type);
+  bool left_is_ptr = type_is_raw_pointer(left_type);
+  bool right_is_ptr = type_is_raw_pointer(right_type);
 
   if (op != BINOP_ADD && op != BINOP_SUB) {
     sema_error(ctx, expr->loc, "Pointer arithmetic only supports + and -");
@@ -1593,7 +1600,7 @@ static Type *sema_expr_binary(SemaContext *ctx, AstExpr *expr) {
   case BINOP_SUB:
   case BINOP_MUL:
   case BINOP_DIV: {
-    if (type_is_pointer(left_type) || type_is_pointer(right_type)) {
+    if (type_is_raw_pointer(left_type) || type_is_raw_pointer(right_type)) {
       return sema_pointer_arithmetic(ctx, expr, left_type, right_type);
     }
 
@@ -1784,16 +1791,19 @@ static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
     return to_type;
   }
 
-  if (from_type == type_null && type_is_pointer(to_type)) {
+  bool from_is_ptr = type_is_any_pointer(from_type);
+  bool to_is_ptr = type_is_any_pointer(to_type);
+
+  if (from_type == type_null && to_is_ptr) {
     sema_concretize(ctx, operand, to_type);
     return to_type;
   }
 
-  if (type_is_pointer(from_type) && (type_is_pointer(to_type) || to_type == type_i64)) {
+  if (from_is_ptr && (to_is_ptr || to_type == type_i64)) {
     return to_type;
   }
 
-  if (from_type == type_i64 && type_is_pointer(to_type)) {
+  if (from_type == type_i64 && to_is_ptr) {
     return to_type;
   }
 
@@ -2778,6 +2788,19 @@ static Type *sema_type_pointer(SemaContext *ctx, AstType *ast_type, bool need_co
   return type_pointer_to(ctx->comp_unit, base_type);
 }
 
+// Resolves `[*]T`.
+static Type *sema_type_raw_pointer(SemaContext *ctx, AstType *ast_type, bool need_complete) {
+  UNUSED(need_complete);
+
+  Type *base_type = sema_type_impl(ctx, ast_type->type_raw_pointer.base_type, false);
+
+  if (base_type == type_error) {
+    return type_error;
+  }
+
+  return type_raw_pointer_to(ctx->comp_unit, base_type);
+}
+
 // Resolves `[N]T`: the length must be a positive integer literal.
 static Type *sema_type_array(SemaContext *ctx, AstType *ast_type, bool need_complete) {
   AstTypeArray *array_ast_type = &ast_type->type_array;
@@ -2852,6 +2875,8 @@ static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type, bool need_compl
     return sema_type_named(ctx, ast_type, need_complete);
   case AST_TYPE_POINTER:
     return sema_type_pointer(ctx, ast_type, need_complete);
+  case AST_TYPE_RAW_POINTER:
+    return sema_type_raw_pointer(ctx, ast_type, need_complete);
   case AST_TYPE_ARRAY:
     return sema_type_array(ctx, ast_type, need_complete);
   case AST_TYPE_SLICE:

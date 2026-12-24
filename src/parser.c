@@ -1643,7 +1643,7 @@ static AstType *parse_type_pointer(Parser *parser) {
   return ast_type;
 }
 
-// '[' [ expression | '_' ] ']' type  -- an array, or a slice when the brackets are empty.
+// '[' [ expression | '_' ] ']' type  -- an array, a slice when the brackets are empty, or `[*]T`.
 static AstType *parse_type_array(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
@@ -1655,6 +1655,18 @@ static AstType *parse_type_array(Parser *parser) {
 
     AstType *ast_type = ast_type_new(&parser->comp_unit->arena, AST_TYPE_SLICE, start_loc);
     ast_type->type_slice.elem_type = elem_ast_type;
+
+    return ast_type;
+  }
+
+  if (match(parser, TOKEN_STAR)) {
+    consume(parser, TOKEN_RBRACKET, "Expected ']' after '*' in raw pointer type.");
+
+    AstType *base_ast_type = parse_type(parser);
+    if (!base_ast_type) return NULL;
+
+    AstType *ast_type = ast_type_new(&parser->comp_unit->arena, AST_TYPE_RAW_POINTER, start_loc);
+    ast_type->type_raw_pointer.base_type = base_ast_type;
 
     return ast_type;
   }
@@ -1677,7 +1689,7 @@ static AstType *parse_type_array(Parser *parser) {
   return ast_type;
 }
 
-// type := IDENT | '*' type | '[' [ expression | '_' ] ']' type  -- reports an error when no type starts here.
+// type := IDENT | '*' type | '[' [ '*' | expression | '_' ] ']' type  -- reports an error when no type starts here.
 AstType *parse_type(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_IDENT:

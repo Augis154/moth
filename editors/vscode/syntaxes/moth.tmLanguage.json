@@ -98,12 +98,18 @@
       ]
     },
     "func_decl": {
-      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "match": "\\b(fn)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)(\\.))?([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
         "1": {
           "name": "keyword.declaration.function.moth"
         },
         "2": {
+          "name": "entity.name.type.moth"
+        },
+        "3": {
+          "name": "punctuation.accessor.moth"
+        },
+        "4": {
           "name": "entity.name.function.moth"
         }
       }
@@ -211,6 +217,20 @@
               "name": "meta.type.prefix.moth",
               "patterns": [
                 {
+                  "match": "(\\[)\\s*(\\*)\\s*(\\])",
+                  "captures": {
+                    "1": {
+                      "name": "punctuation.definition.array.moth"
+                    },
+                    "2": {
+                      "name": "storage.modifier.pointer.moth"
+                    },
+                    "3": {
+                      "name": "punctuation.definition.array.moth"
+                    }
+                  }
+                },
+                {
                   "begin": "\\[",
                   "end": "\\]",
                   "name": "meta.array.size.moth",
@@ -250,6 +270,20 @@
             "3": {
               "name": "meta.type.prefix.moth",
               "patterns": [
+                {
+                  "match": "(\\[)\\s*(\\*)\\s*(\\])",
+                  "captures": {
+                    "1": {
+                      "name": "punctuation.definition.array.moth"
+                    },
+                    "2": {
+                      "name": "storage.modifier.pointer.moth"
+                    },
+                    "3": {
+                      "name": "punctuation.definition.array.moth"
+                    }
+                  }
+                },
                 {
                   "begin": "\\[",
                   "end": "\\]",
