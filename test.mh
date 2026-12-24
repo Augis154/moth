@@ -17,6 +17,7 @@ var num: i32 = 42;
 var global: Point = .{};
 
 var str: []u8 = "Hello, World!";
+var arr = [ 1, 2, 3, 4, 5 ];
 
 fn main(): i64 {
   printf("%s\n".ptr, str.ptr);
@@ -30,6 +31,12 @@ fn main(): i64 {
   p3.print();
 
   global.print();
+
+  var i = 0;
+  while (i < arr.len) {
+    printf("arr[%d] = %d\n".ptr, i, arr[i]);
+    i = i + 1;
+  }
 
   return 0;
 }

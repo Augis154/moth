@@ -2208,8 +2208,8 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
 
 // Declaration semantic analysis functions
 
-// Declarations are analysed in three stages: declare puts every name in scope, resolve works out types and layouts on
-// demand, and check analyses the function bodies.
+// Declarations are analysed in four stages: declare puts every name in scope, resolve works out types and layouts on
+// demand, defaults types the constant values, and check analyses the function bodies.
 
 // Declare: names
 
@@ -2378,13 +2378,18 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   };
 }
 
+// Whether `ast_type` is `[_]T`, whose length comes from the initializer.
+static bool sema_is_inferred_array(const AstType *ast_type) {
+  return ast_type && ast_type->kind == AST_TYPE_ARRAY && !ast_type->type_array.length_expr;
+}
+
 // Resolves the annotated type of a global, and drops an initializer that has no value to type.
 static void sema_resolve_global_var(SemaContext *ctx, AstDecl *decl) {
   AstDeclGlobalVar *var_decl = &decl->decl_global_var;
   Symbol *var_sym = var_decl->symbol;
   AstExpr *init = var_decl->init;
 
-  if (var_decl->type) {
+  if (var_decl->type && !sema_is_inferred_array(var_decl->type)) {
     Type *type = sema_type(ctx, var_decl->type);
     var_sym->type = sema_require_storage(ctx, decl->loc, "variable", var_sym->name, type);
   }
@@ -2478,7 +2483,7 @@ static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
   return true;
 }
 
-// Defaults: parameter and field values
+// Defaults: parameter, field and global values
 
 // Types a default value in place: a literal that converts to `type`. `what` and `name` are for errors.
 static bool sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
@@ -2531,27 +2536,79 @@ static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
   }
 }
 
-// Types the initializer of a global, which also gives its type when there is no annotation.
+// Whether a typed initializer is made only of literals; reports the first part that is not. An implicit cast of a
+// literal counts, but an array that converts to a slice or a pointer does not.
+static bool sema_check_constant(SemaContext *ctx, const AstExpr *expr, const char *name) {
+  switch (expr->kind) {
+  case AST_EXPR_LITERAL:
+    return true;
+
+  case AST_EXPR_ARRAY_LITERAL: {
+    const AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
+    if (array_literal_expr->is_repeat) return sema_check_constant(ctx, array_literal_expr->repeat.value, name);
+
+    for (uint32_t i = 0; i < array_literal_expr->list.element_count; i++) {
+      if (!sema_check_constant(ctx, array_literal_expr->list.elements[i].value, name)) return false;
+    }
+    return true;
+  }
+
+  case AST_EXPR_STRUCT_LITERAL:
+    for (uint32_t i = 0; i < expr->expr_struct_literal.field_count; i++) {
+      if (!sema_check_constant(ctx, expr->expr_struct_literal.fields[i].value, name)) return false;
+    }
+    return true;
+
+  case AST_EXPR_CAST:
+    if (expr->expr_cast.implicit && expr->expr_cast.operand->kind == AST_EXPR_LITERAL) return true;
+    break;
+
+  default:
+    break;
+  }
+
+  sema_error(ctx, expr->loc, "Initializer of global variable '%s' must be a constant", name);
+  return false;
+}
+
+// Types the initializer of a global, which also gives its type when the annotation does not.
 static void sema_defaults_global_var(SemaContext *ctx, AstDecl *decl) {
   AstDeclGlobalVar *var_decl = &decl->decl_global_var;
   Symbol *var_sym = var_decl->symbol;
+  AstExpr *init = var_decl->init;
 
-  if (!var_decl->init) return;
+  bool is_inferred_array = sema_is_inferred_array(var_decl->type);
+  if (!init && !is_inferred_array) return;
 
   Type *type = var_sym->type;
-  if (!var_decl->type) {
-    type = type_default(sema_expr(ctx, var_decl->init));
+  if (is_inferred_array) {
+    type = sema_inferred_array_type(ctx, var_decl->type, init);
+  } else if (var_decl->type) {
+    if (type == type_error) return;
+    sema_expr_hint(ctx, init, type);
+  } else {
+    type = type_default(sema_expr(ctx, init));
   }
 
-  if (type == type_error) {
+  if (type == type_error || !init) return;
+
+  Type *init_type = sema_expr_type(ctx, init);
+  if (init_type == type_error) return;
+
+  if (!type_can_widen_to(init_type, type)) {
+    sema_error(ctx,
+               init->loc,
+               "Cannot initialize global variable '%s' of type '%s' with a value of type '%s'",
+               var_sym->name,
+               type_display_name(type),
+               type_display_name(init_type));
     return;
   }
 
-  if (!sema_default_value(ctx, &var_decl->init, type, "global variable", var_sym->name)) {
-    return;
-  }
+  sema_coerce(ctx, &var_decl->init, type);
+  if (!sema_check_constant(ctx, var_decl->init, var_sym->name)) return;
 
-  if (!var_decl->type) {
+  if (var_sym->type == type_error) {
     var_sym->type = sema_require_storage(ctx, decl->loc, "variable", var_sym->name, type);
   }
 }
@@ -2573,7 +2630,7 @@ static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
   }
 }
 
-// Types the default values of a declaration, before any body uses them.
+// Types the default values or the initializer of a declaration, before any body uses them.
 static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
   switch (decl->kind) {
   case AST_DECL_STRUCT:

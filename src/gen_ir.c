@@ -588,43 +588,6 @@ static double literal_float_value(const AstExprLiteral *literal_expr) {
   return (double)literal_int_value(literal_expr);
 }
 
-// Writes a constant initializer of `type` at `offset` of `data`, whose bytes are zeroed.
-static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type, const AstExpr *expr) {
-  if (expr->kind == AST_EXPR_CAST) {
-    write_constant(ctx, data, offset, type, expr->expr_cast.operand);
-    return;
-  }
-
-  if (expr->kind == AST_EXPR_STRUCT_LITERAL) {
-    for (uint32_t i = 0; i < type->structure.field_count; i++) {
-      TypeField *field = &type->structure.fields[i];
-      if (field->default_value) write_constant(ctx, data, offset + field->offset, field->type, field->default_value);
-    }
-    return;
-  }
-
-  const AstExprLiteral *literal_expr = &expr->expr_literal;
-  uint8_t *bytes = (uint8_t *)data->bytes + offset;
-
-  if (literal_expr->kind == AST_LITERAL_STRING) {
-    uint32_t length = literal_expr->string_value.length;
-    int64_t len = length;
-    IrReloc reloc = {
-      .offset = offset + SLICE_PTR_FIELD(type).offset,
-      .target = get_string_data_id(ctx, literal_expr->string_value.data, length),
-    };
-    da_append(data->relocs, reloc);
-    memcpy(bytes + SLICE_LEN_FIELD(type).offset, &len, sizeof(len));
-  } else if (type_is_float(type)) {
-    double value = literal_float_value(literal_expr);
-    float narrow = (float)value;
-    memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
-  } else {
-    int64_t value = literal_int_value(literal_expr);
-    memcpy(bytes, &value, type->size); // Little-endian, so the low bytes come first
-  }
-}
-
 // Emits a literal: a number, character or bool is a constant in a register; a string is a slice of data.
 static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_literal: expr is NULL");
@@ -1336,6 +1299,84 @@ static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
 }
 
 // Declaration handling
+
+// Records that the slot at `offset` of `data` holds the address of `target`, keeping the relocations in offset order.
+static void add_reloc(IrData *data, uint32_t offset, IrDataId target) {
+  IrReloc reloc = {.offset = offset, .target = target};
+  size_t index = da_len(data->relocs);
+  while (index > 0 && data->relocs[index - 1].offset > offset) {
+    index--;
+  }
+
+  da_insert(data->relocs, index, reloc);
+}
+
+// Writes a constant initializer of `type` at `offset` of `data`, whose bytes are zeroed.
+static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type, const AstExpr *expr) {
+  if (expr->kind == AST_EXPR_CAST) {
+    write_constant(ctx, data, offset, type, expr->expr_cast.operand);
+    return;
+  }
+
+  if (expr->kind == AST_EXPR_ARRAY_LITERAL) {
+    const AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
+    Type *elem_type = type->array.elem_type;
+
+    if (array_literal_expr->is_repeat) {
+      for (uint32_t i = 0; i < type->array.length; i++) {
+        write_constant(ctx, data, offset + i * elem_type->size, elem_type, array_literal_expr->repeat.value);
+      }
+      return;
+    }
+
+    for (uint32_t i = 0; i < array_literal_expr->list.element_count; i++) {
+      const AstArrayElement *element = &array_literal_expr->list.elements[i];
+      write_constant(ctx, data, offset + element->index * elem_type->size, elem_type, element->value);
+    }
+    return;
+  }
+
+  if (expr->kind == AST_EXPR_STRUCT_LITERAL) {
+    const AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
+
+    for (uint32_t i = 0; i < type->structure.field_count; i++) {
+      TypeField *field = &type->structure.fields[i];
+      if (!field->default_value || struct_literal_sets_field(struct_literal_expr, field->offset)) continue;
+
+      write_constant(ctx, data, offset + field->offset, field->type, field->default_value);
+    }
+
+    for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
+      const AstExprStructLiteralField *field = &struct_literal_expr->fields[i];
+      TypeField *type_field = NULL;
+
+      for (uint32_t j = 0; j < type->structure.field_count; j++) {
+        if (type->structure.fields[j].offset == field->offset) type_field = &type->structure.fields[j];
+      }
+
+      write_constant(ctx, data, offset + field->offset, type_field->type, field->value);
+    }
+    return;
+  }
+
+  const AstExprLiteral *literal_expr = &expr->expr_literal;
+  uint8_t *bytes = (uint8_t *)data->bytes + offset;
+
+  if (literal_expr->kind == AST_LITERAL_STRING) {
+    uint32_t length = literal_expr->string_value.length;
+    int64_t len = length;
+    IrDataId target = get_string_data_id(ctx, literal_expr->string_value.data, length);
+    add_reloc(data, offset + SLICE_PTR_FIELD(type).offset, target);
+    memcpy(bytes + SLICE_LEN_FIELD(type).offset, &len, sizeof(len));
+  } else if (type_is_float(type)) {
+    double value = literal_float_value(literal_expr);
+    float narrow = (float)value;
+    memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
+  } else {
+    int64_t value = literal_int_value(literal_expr);
+    memcpy(bytes, &value, type->size); // Little-endian, so the low bytes come first
+  }
+}
 
 // Adds the data item of a global; an extern one only names a symbol defined elsewhere.
 static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
