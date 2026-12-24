@@ -16,7 +16,6 @@ typedef struct {
   Arena arena;
 
   StrTable intern_table;
-  StrTable symbol_table;
 
   bool had_error;
 } CompilationUnit;

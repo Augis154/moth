@@ -5,6 +5,7 @@
 #include "common.h"
 #include "compiler.h"
 #include "lib/arena.h"
+#include "lib/str_table.h"
 
 #include <stdint.h>
 
@@ -46,6 +47,8 @@ struct Symbol_ {
 
 typedef struct {
   CompilationUnit *comp_unit;
+
+  StrTable symbol_table; // The global scope
 
   Symbol **locals;      // Every local that is visible now, innermost last; globals are in the symbol table
   uint32_t scope_start; // Index in `locals` where the current scope begins

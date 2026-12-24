@@ -206,6 +206,25 @@ static IrReg get_symbol_slot(IrGenContext *ctx, Symbol *sym) {
   return slot;
 }
 
+// Binds the global `sym` to the data item that is added next.
+static void bind_symbol_data(IrGenContext *ctx, Symbol *sym) {
+  assert(sym != NULL && "cannot map NULL symbol");
+  assert(sym->id < da_len(ctx->symbol_to_data) && "symbol id outside the data table");
+
+  ctx->symbol_to_data[sym->id] = (IrDataId){(uint32_t)da_len(ctx->module->data)};
+}
+
+// The data item of the global `sym`.
+static IrDataId get_symbol_data(IrGenContext *ctx, Symbol *sym) {
+  assert(sym != NULL && "cannot get NULL symbol");
+  assert(sym->id < da_len(ctx->symbol_to_data) && "symbol id outside the data table");
+
+  IrDataId data = ctx->symbol_to_data[sym->id];
+  assert(ctx->module->data[data.id].name == sym->name && "symbol was never mapped to a data item");
+
+  return data;
+}
+
 // Low-level emitters
 
 // Appends an instruction to the current function; code after a jump or return is dropped until the next label.
@@ -611,15 +630,10 @@ static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
 
 // Yields the address of a global's data item, which is found by name.
 static IrReg emit_global_addr(IrGenContext *ctx, Symbol *sym) {
-  for (uint32_t i = 0; i < da_len(ctx->module->data); i++) {
-    if (ctx->module->data[i].name != sym->name) continue;
+  IrReg addr = type_is_aggregate(sym->type) ? new_reg_for(ctx, sym->type) : new_reg(ctx, IR_PTR);
+  emit_ir_instr(ctx, IR_OP_GLOBAL_ADDR, .res = addr, .data = get_symbol_data(ctx, sym));
 
-    IrReg addr = type_is_aggregate(sym->type) ? new_reg_for(ctx, sym->type) : new_reg(ctx, IR_PTR);
-    emit_ir_instr(ctx, IR_OP_GLOBAL_ADDR, .res = addr, .data = (IrDataId){i});
-    return addr;
-  }
-
-  UNREACHABLE("emit_global_addr: the global has no data item");
+  return addr;
 }
 
 // Builds `[a, b, ...]` in a new stack slot, storing each element at its offset, and yields the slot's address.
@@ -1280,6 +1294,7 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
 
   if (global_var_decl->is_extern) {
     IrData data = {.name = global_var_decl->symbol->name, .is_extern = true};
+    bind_symbol_data(ctx, global_var_decl->symbol);
     da_append(ctx->module->data, data);
     return;
   }
@@ -1292,6 +1307,8 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
     write_constant(ctx, &data, 0, type, global_var_decl->init);
   }
 
+  // The initializer can add data items of its own, so the global is bound only now
+  bind_symbol_data(ctx, global_var_decl->symbol);
   da_append(ctx->module->data, data);
 }
 
@@ -1394,6 +1411,12 @@ void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, uint32_t symbol_
   for (size_t i = 0; i < da_len(ctx->symbol_to_slot); i++) {
     ctx->symbol_to_slot[i] = IR_NULL_REG;
   }
+
+  ctx->symbol_to_data = NULL;
+  da_set_len(ctx->symbol_to_data, symbol_count);
+  for (size_t i = 0; i < da_len(ctx->symbol_to_data); i++) {
+    ctx->symbol_to_data[i] = (IrDataId){0};
+  }
 }
 
 void gen_ir_free(IrGenContext *ctx) {
@@ -1415,6 +1438,7 @@ void gen_ir_free(IrGenContext *ctx) {
   da_free(ctx->module->aggregates);
   da_free(ctx->module->functions);
   da_free(ctx->symbol_to_slot);
+  da_free(ctx->symbol_to_data);
   da_free(ctx->entry_allocs);
 }
 

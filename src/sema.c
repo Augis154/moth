@@ -67,7 +67,7 @@ static Symbol *symbol_new(SemaContext *ctx, const char *name, SymbolKind kind, T
 // indexed by the compilation unit's symbol table; nested scopes are small and scanned linearly.
 static Symbol *scope_lookup_current(SemaContext *ctx, const char *name) {
   if (ctx->scope_depth == 0) {
-    return st_get(&ctx->comp_unit->symbol_table, name);
+    return st_get(&ctx->symbol_table, name);
   }
 
   for (size_t i = da_len(ctx->locals); i > ctx->scope_start; i--) {
@@ -89,7 +89,7 @@ static Symbol *scope_lookup(SemaContext *ctx, const char *name) {
     }
   }
 
-  return st_get(&ctx->comp_unit->symbol_table, name);
+  return st_get(&ctx->symbol_table, name);
 }
 
 // Whether a type name can refer to `sym`: a variable that failed to declare is skipped, so it hides no type.
@@ -106,7 +106,7 @@ static Symbol *scope_lookup_type_name(SemaContext *ctx, const char *name) {
     }
   }
 
-  Symbol *sym = st_get(&ctx->comp_unit->symbol_table, name);
+  Symbol *sym = st_get(&ctx->symbol_table, name);
 
   return sym && symbol_names_type(sym) ? sym : NULL;
 }
@@ -132,7 +132,7 @@ static Symbol *scope_lookup_method(SemaContext *ctx, Type *owner_type, const cha
   assert(owner_type && "scope_lookup_method: owner_type is NULL");
   assert(name && "scope_lookup_method: name is NULL");
 
-  return st_get(&ctx->comp_unit->symbol_table, mangle_name(ctx, owner_type, name));
+  return st_get(&ctx->symbol_table, mangle_name(ctx, owner_type, name));
 }
 
 // Declares `name` in the current scope; returns NULL if it is already declared there. Every name that reaches sema
@@ -147,7 +147,7 @@ static Symbol *scope_insert(SemaContext *ctx, const char *name, SymbolKind kind,
   Symbol *sym = symbol_new(ctx, name, kind, type, loc);
 
   if (ctx->scope_depth == 0) {
-    st_set(&ctx->comp_unit->symbol_table, name, sym);
+    st_set(&ctx->symbol_table, name, sym);
   } else {
     da_append(ctx->locals, sym);
   }
@@ -3020,12 +3020,14 @@ void sema_init(SemaContext *ctx, CompilationUnit *comp_unit) {
   ctx->current_function = NULL;
   ctx->struct_literals = NULL;
 
+  st_init(&ctx->symbol_table, 1024);
   sema_init_builtins(ctx);
 }
 
 void sema_free(SemaContext *ctx) {
   da_free(ctx->locals);
   da_free(ctx->struct_literals);
+  st_free(&ctx->symbol_table);
 }
 
 // Complete: the fields that struct literals leave out
