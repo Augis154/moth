@@ -87,25 +87,34 @@ static IrAggId get_fields_agg_id(IrGenContext *ctx, Type *type) {
   return agg_id;
 }
 
-// The id of the data item with these bytes and alignment, added on first use. Items with the same size and contents
-// are shared.
+// The id of the read-only data item with these bytes and alignment, added on first use. Items with the same size and
+// contents are shared.
 static IrDataId get_data_id(IrGenContext *ctx, uint8_t *bytes, uint32_t size, uint32_t alignment) {
   IrModule *module = ctx->module;
 
   for (uint32_t i = 0; i < da_len(module->data); i++) {
     IrData *data = &module->data[i];
-    if (data->size == size && memcmp(data->bytes, bytes, size) == 0) {
+    if (data->is_const && data->size == size && memcmp(data->bytes, bytes, size) == 0) {
       return (IrDataId){i};
     }
   }
 
   char *name = arena_alloc(&ctx->comp_unit->arena, 16);
-  snprintf(name, 16, "data%zu", da_len(module->data));
+  snprintf(name, 16, "data$%zu", da_len(module->data));
 
-  IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment};
+  IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment, .is_const = true};
   da_append(module->data, data);
 
   return (IrDataId){(uint32_t)da_len(module->data) - 1};
+}
+
+// Appends the data item of a global; unlike string data, it is never shared.
+static IrDataId add_global_data(IrGenContext *ctx, const char *name, const uint8_t *bytes, uint32_t size,
+                                uint32_t alignment) {
+  IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment};
+  da_append(ctx->module->data, data);
+
+  return (IrDataId){(uint32_t)da_len(ctx->module->data) - 1};
 }
 
 static IrType get_ir_type(IrGenContext *ctx, Type *type) {
@@ -588,6 +597,33 @@ static double literal_float_value(const AstExprLiteral *literal_expr) {
   return (double)literal_int_value(literal_expr);
 }
 
+// Writes the bytes of a constant initializer of `type` into `bytes`, which is zeroed.
+static void write_constant(uint8_t *bytes, Type *type, const AstExpr *expr) {
+  if (expr->kind == AST_EXPR_CAST) {
+    write_constant(bytes, type, expr->expr_cast.operand);
+    return;
+  }
+
+  if (expr->kind == AST_EXPR_STRUCT_LITERAL) {
+    for (uint32_t i = 0; i < type->structure.field_count; i++) {
+      TypeField *field = &type->structure.fields[i];
+      if (field->default_value) write_constant(bytes + field->offset, field->type, field->default_value);
+    }
+    return;
+  }
+
+  const AstExprLiteral *literal_expr = &expr->expr_literal;
+
+  if (type_is_float(type)) {
+    double value = literal_float_value(literal_expr);
+    float narrow = (float)value;
+    memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
+  } else {
+    int64_t value = literal_int_value(literal_expr);
+    memcpy(bytes, &value, type->size); // Little-endian, so the low bytes come first
+  }
+}
+
 // Emits a literal: a number, character or bool is a constant in a register; a string is a slice of data.
 static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_literal: expr is NULL");
@@ -610,11 +646,29 @@ static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
   return result;
 }
 
+// Yields the address of a global's data item, which is found by name.
+static IrReg emit_global_addr(IrGenContext *ctx, Symbol *sym) {
+  for (uint32_t i = 0; i < da_len(ctx->module->data); i++) {
+    if (ctx->module->data[i].name != sym->name) continue;
+
+    IrReg addr = type_is_aggregate(sym->type) ? new_reg_for(ctx, sym->type) : new_reg(ctx, IR_PTR);
+    emit_ir_instr(ctx, IR_OP_GLOBAL_ADDR, .res = addr, .data = (IrDataId){i});
+    return addr;
+  }
+
+  UNREACHABLE("emit_global_addr: the global has no data item");
+}
+
 // A register variable is its register; a scalar in memory is loaded; an aggregate is the address of its slot.
 static IrReg emit_expr_identifier(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_identifier: expr is NULL");
 
   Symbol *sym = expr->expr_identifier.symbol;
+
+  if (sym->kind == SYMBOL_GLOBAL_VAR) {
+    return emit_load(ctx, emit_global_addr(ctx, sym), sym->type);
+  }
+
   IrReg reg = get_symbol_reg(ctx, sym);
 
   return sym->local.in_memory ? emit_load(ctx, reg, sym->type) : reg;
@@ -720,6 +774,11 @@ static IrReg emit_lvalue_addr(IrGenContext *ctx, AstExpr *expr) {
   switch (expr->kind) {
   case AST_EXPR_IDENTIFIER: {
     Symbol *sym = expr->expr_identifier.symbol;
+
+    if (sym->kind == SYMBOL_GLOBAL_VAR) {
+      return emit_global_addr(ctx, sym);
+    }
+
     assert((sym->local.in_memory || type_is_aggregate(sym->type)) && "a variable in a register has no address");
 
     return get_symbol_reg(ctx, sym);
@@ -1015,7 +1074,7 @@ static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   if (target_expr->kind == AST_EXPR_IDENTIFIER) {
     Symbol *sym = target_expr->expr_identifier.symbol;
 
-    if (!sym->local.in_memory && !type_is_aggregate(sym->type)) {
+    if (sym->kind == SYMBOL_LOCAL_VAR && !sym->local.in_memory && !type_is_aggregate(sym->type)) {
       IrReg value = emit_expr(ctx, value_expr);
 
       emit_ir_instr(ctx, IR_OP_COPY, .res = get_symbol_reg(ctx, sym), .arg1 = value);
@@ -1276,7 +1335,29 @@ static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
 }
 
 // Declaration handling
-static void emit_decl(IrGenContext *ctx, AstDecl *decl);
+
+// Adds the data item of a global; an extern one only names a symbol defined elsewhere.
+static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
+  assert(decl && "emit_decl_global_var: decl is NULL");
+
+  AstDeclGlobalVar *global_var_decl = &decl->decl_global_var;
+
+  if (global_var_decl->is_extern) {
+    IrData data = {.name = global_var_decl->symbol->name, .is_extern = true};
+    da_append(ctx->module->data, data);
+    return;
+  }
+
+  Type *type = global_var_decl->symbol->type;
+
+  uint8_t *bytes = NULL;
+  if (global_var_decl->init) {
+    bytes = arena_calloc(&ctx->comp_unit->arena, type->size);
+    write_constant(bytes, type, global_var_decl->init);
+  }
+
+  add_global_data(ctx, global_var_decl->symbol->name, bytes, type->size, type->alignment);
+}
 
 // Emits a function: parameters become registers (or slots), then the body, then the entry-block allocations.
 static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
@@ -1349,6 +1430,9 @@ static void emit_decl(IrGenContext *ctx, AstDecl *decl) {
   case AST_DECL_STRUCT:
     return;
 
+  case AST_DECL_GLOBAL_VAR:
+    return emit_decl_global_var(ctx, decl);
+
   case AST_DECL_FUNCTION:
     return emit_decl_function(ctx, decl);
 
@@ -1407,6 +1491,16 @@ void gen_ir(IrGenContext *ctx, AstProgram *program) {
   ctx->module = arena_calloc(&ctx->comp_unit->arena, sizeof(IrModule));
 
   for (uint32_t i = 0; i < program->decl_count; i++) {
-    emit_decl(ctx, program->decls[i]);
+    AstDecl *decl = program->decls[i];
+    if (decl->kind == AST_DECL_GLOBAL_VAR) {
+      emit_decl(ctx, decl);
+    }
+  }
+
+  for (uint32_t i = 0; i < program->decl_count; i++) {
+    AstDecl *decl = program->decls[i];
+    if (decl->kind != AST_DECL_GLOBAL_VAR) {
+      emit_decl(ctx, decl);
+    }
   }
 }

@@ -128,6 +128,42 @@ static const char *parse_identifier_name(Parser *parser, Token token) {
   return st_intern_len(&parser->comp_unit->intern_table, token.lexeme, token.lexeme_len);
 }
 
+// 'var' IDENT [ ':' type ] [ '=' expression ] ';'  -- needs a type or an initializer.
+static bool parse_variable(Parser *parser, const char **out_name, AstType **out_type, AstExpr **out_init) {
+  if (!consume(parser, TOKEN_VAR, "Expected 'var'.")) return false;
+
+  Token name_token = parser->current;
+  if (!consume(parser, TOKEN_IDENT, "Expected variable name.")) return false;
+
+  const char *name = parse_identifier_name(parser, name_token);
+  if (!name) return false;
+
+  AstType *type = NULL;
+  if (match(parser, TOKEN_COLON)) {
+    type = parse_type(parser);
+    if (!type) return false;
+  }
+
+  AstExpr *init = NULL;
+  if (match(parser, TOKEN_ASSIGN)) {
+    init = parse_expr(parser);
+    if (!init) return false;
+  }
+
+  if (!type && !init) {
+    error_at(parser, name_token, "Variable '%s' must have either a type annotation or an initializer.", name);
+    return false;
+  }
+
+  consume(parser, TOKEN_SEMICOLON, "Expected ';' after variable declaration.");
+
+  *out_name = name;
+  *out_type = type;
+  *out_init = init;
+
+  return true;
+}
+
 // Error recovery
 
 // Whether `kind` starts a statement or a declaration; such a token never occurs inside an expression or a type.
@@ -1159,36 +1195,19 @@ static AstStmt *parse_stmt_expression(Parser *parser) {
   return stmt;
 }
 
-// 'var' IDENT [ ':' type ] [ '=' expression ] ';'  -- needs a type or an initializer.
+// variable  -- a declaration inside a function.
 static AstStmt *parse_stmt_local_var(Parser *parser) {
-  expect(parser, TOKEN_VAR);
-  consume(parser, TOKEN_IDENT, "Expected variable name after 'var'.");
+  SourceLoc start_loc = parser->current.loc;
 
-  Token name_token = parser->previous;
+  const char *var_name;
+  AstType *ast_type;
+  AstExpr *init;
 
-  AstType *ast_type = NULL;
-  bool has_type = match(parser, TOKEN_COLON);
-  if (has_type) ast_type = parse_type(parser);
-
-  AstExpr *init = NULL;
-  bool has_init = match(parser, TOKEN_ASSIGN);
-  if (has_init) init = parse_expr(parser);
-
-  consume(parser, TOKEN_SEMICOLON, "Expected ';' after variable declaration.");
-
-  if (!has_type && !has_init) {
-    error_at(parser,
-             name_token,
-             "Variable '%.*s' must have either a type annotation or an initializer.",
-             (int)name_token.lexeme_len,
-             name_token.lexeme);
+  if (!parse_variable(parser, &var_name, &ast_type, &init)) {
     return NULL;
   }
 
-  const char *var_name = parse_identifier_name(parser, name_token);
-  if (!var_name || (has_type && !ast_type) || (has_init && !init)) return NULL;
-
-  AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_LOCAL_VAR, name_token.loc);
+  AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_LOCAL_VAR, start_loc);
   stmt->stmt_local_var.name = var_name;
   stmt->stmt_local_var.type = ast_type;
   stmt->stmt_local_var.init = init;
@@ -1418,6 +1437,27 @@ static AstDecl *parse_decl_struct(Parser *parser) {
   return decl;
 }
 
+// [ 'extern' ] variable  -- a variable at the top level.
+static AstDecl *parse_decl_global_var(Parser *parser, bool is_extern) {
+  SourceLoc start_loc = parser->current.loc;
+
+  const char *var_name;
+  AstType *ast_type;
+  AstExpr *init;
+
+  if (!parse_variable(parser, &var_name, &ast_type, &init)) {
+    return NULL;
+  }
+
+  AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_GLOBAL_VAR, start_loc);
+  decl->decl_global_var.name = var_name;
+  decl->decl_global_var.type = ast_type;
+  decl->decl_global_var.init = init;
+  decl->decl_global_var.is_extern = is_extern;
+
+  return decl;
+}
+
 // [ 'extern' ] 'fn' [ IDENT '.' ] IDENT '(' [ param { ',' param } [ ',' '...' | ',' ] ] ')' [ ':' type ] body
 // param := IDENT ':' type [ '=' expression ]; body := block | ';'. IDENT '.' is a method; ';', '...' are extern.
 static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
@@ -1535,6 +1575,9 @@ static AstDecl *parse_decl_extern(Parser *parser) {
   expect(parser, TOKEN_EXTERN);
 
   switch (parser->current.kind) {
+  case TOKEN_VAR:
+    return parse_decl_global_var(parser, true);
+
   case TOKEN_FN:
     return parse_decl_function(parser, true);
 
@@ -1550,6 +1593,9 @@ AstDecl *parse_decl(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_STRUCT:
     return parse_decl_struct(parser);
+
+  case TOKEN_VAR:
+    return parse_decl_global_var(parser, false);
 
   case TOKEN_FN:
     return parse_decl_function(parser, false);

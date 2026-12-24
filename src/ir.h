@@ -182,6 +182,7 @@ typedef struct {
   uint32_t size; // In bytes, without any terminator that bytes carries
   uint32_t alignment;
   bool is_const; // Read-only data
+  bool is_extern;
 } IrData;
 
 typedef struct {

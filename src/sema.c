@@ -637,6 +637,11 @@ static Type *sema_expr_identifier(SemaContext *ctx, AstExpr *expr) {
     return type_error;
   }
 
+  if (sym->kind == SYMBOL_GLOBAL_VAR && !ctx->current_function) {
+    sema_error(ctx, expr->loc, "Global variable '%s' cannot be used in a constant", sym->name);
+    return type_error;
+  }
+
   identifier_expr->symbol = sym;
   return sym->type;
 }
@@ -976,8 +981,7 @@ static Type *sema_expr_addr_of(SemaContext *ctx, AstExpr *expr) {
 
   if (operand->kind == AST_EXPR_IDENTIFIER) {
     Symbol *sym = operand->expr_identifier.symbol;
-    assert(sym->kind == SYMBOL_LOCAL_VAR && "sema rejects type and function names as values");
-    sym->local.in_memory = true;
+    if (sym->kind == SYMBOL_LOCAL_VAR) sym->local.in_memory = true;
   }
 
   return type_pointer_to(ctx->comp_unit, operand_type);
@@ -2237,6 +2241,12 @@ static void sema_declare_struct(SemaContext *ctx, AstDecl *decl) {
   struct_decl->symbol = sema_declare(ctx, decl, struct_decl->name, SYMBOL_TYPE, struct_type);
 }
 
+// Declares a global as the error type, which the resolve and defaults passes replace.
+static void sema_declare_global_var(SemaContext *ctx, AstDecl *decl) {
+  AstDeclGlobalVar *var_decl = &decl->decl_global_var;
+  var_decl->symbol = sema_declare(ctx, decl, var_decl->name, SYMBOL_GLOBAL_VAR, type_error);
+}
+
 // Declares a function with an empty type, which `sema_resolve_function` fills in. A method is declared under its
 // mangled name; one with an invalid owner gets a symbol that is not added to the scope.
 static void sema_declare_function(SemaContext *ctx, AstDecl *decl) {
@@ -2277,6 +2287,10 @@ static void sema_declare_decl(SemaContext *ctx, AstDecl *decl) {
   switch (decl->kind) {
   case AST_DECL_STRUCT:
     sema_declare_struct(ctx, decl);
+    break;
+
+  case AST_DECL_GLOBAL_VAR:
+    sema_declare_global_var(ctx, decl);
     break;
 
   case AST_DECL_FUNCTION:
@@ -2364,6 +2378,26 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   };
 }
 
+// Resolves the annotated type of a global, and drops an initializer that has no value to type.
+static void sema_resolve_global_var(SemaContext *ctx, AstDecl *decl) {
+  AstDeclGlobalVar *var_decl = &decl->decl_global_var;
+  Symbol *var_sym = var_decl->symbol;
+  AstExpr *init = var_decl->init;
+
+  if (var_decl->type) {
+    Type *type = sema_type(ctx, var_decl->type);
+    var_sym->type = sema_require_storage(ctx, decl->loc, "variable", var_sym->name, type);
+  }
+
+  if (var_decl->is_extern && (init || !var_decl->type)) {
+    sema_error(ctx, decl->loc, "Extern variable '%s' needs a type and cannot have an initializer", var_sym->name);
+    var_decl->init = NULL;
+  } else if (init && init->kind == AST_EXPR_LITERAL && init->expr_literal.kind == AST_LITERAL_UNDEF) {
+    if (!var_decl->type) sema_error(ctx, decl->loc, "Variable '%s' needs a type", var_sym->name);
+    var_decl->init = NULL;
+  }
+}
+
 // Resolves the signature of a function into the type that was declared for it.
 static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
   AstDeclFunction *func_decl = &decl->decl_function;
@@ -2408,7 +2442,7 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
 static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
   assert(sym && "sema_resolve_symbol: symbol is NULL");
 
-  assert((sym->kind == SYMBOL_FUNCTION || sym->kind == SYMBOL_TYPE) &&
+  assert((sym->kind == SYMBOL_FUNCTION || sym->kind == SYMBOL_TYPE || sym->kind == SYMBOL_GLOBAL_VAR) &&
          "sema_resolve_symbol: symbol has no declaration");
 
   if (sym->resolve_state == SYMBOL_STATE_RESOLVED) return true;
@@ -2426,6 +2460,10 @@ static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
   switch (sym->decl->kind) {
   case AST_DECL_STRUCT:
     sema_resolve_struct(ctx, sym->decl);
+    break;
+
+  case AST_DECL_GLOBAL_VAR:
+    sema_resolve_global_var(ctx, sym->decl);
     break;
 
   case AST_DECL_FUNCTION:
@@ -2447,12 +2485,13 @@ static bool sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, con
   AstExpr *value = *slot;
 
   Type *value_type = sema_expr_hint(ctx, value, type);
-
   if (value_type == type_error) {
     return false;
   }
 
-  if (value->kind != AST_EXPR_LITERAL) {
+  bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
+
+  if (value->kind != AST_EXPR_LITERAL && !empty_struct) {
     sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
     return false;
   }
@@ -2492,6 +2531,31 @@ static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
   }
 }
 
+// Types the initializer of a global, which also gives its type when there is no annotation.
+static void sema_defaults_global_var(SemaContext *ctx, AstDecl *decl) {
+  AstDeclGlobalVar *var_decl = &decl->decl_global_var;
+  Symbol *var_sym = var_decl->symbol;
+
+  if (!var_decl->init) return;
+
+  Type *type = var_sym->type;
+  if (!var_decl->type) {
+    type = type_default(sema_expr(ctx, var_decl->init));
+  }
+
+  if (type == type_error) {
+    return;
+  }
+
+  if (!sema_default_value(ctx, &var_decl->init, type, "global variable", var_sym->name)) {
+    return;
+  }
+
+  if (!var_decl->type) {
+    var_sym->type = sema_require_storage(ctx, decl->loc, "variable", var_sym->name, type);
+  }
+}
+
 // Types the default values of the parameters: each must be a literal that converts to the parameter type.
 static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
   AstDeclFunction *func_decl = &decl->decl_function;
@@ -2516,6 +2580,10 @@ static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
     sema_defaults_struct(ctx, decl);
     break;
 
+  case AST_DECL_GLOBAL_VAR:
+    sema_defaults_global_var(ctx, decl);
+    break;
+
   case AST_DECL_FUNCTION:
     sema_defaults_function(ctx, decl);
     break;
@@ -2526,6 +2594,14 @@ static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
 }
 
 // Check: function bodies
+
+static void sema_check_global_var(SemaContext *ctx, AstDecl *decl) {
+  const AstDeclGlobalVar *var_decl = &decl->decl_global_var;
+
+  if (var_decl->init && type_is_slice(var_decl->symbol->type)) {
+    sema_error(ctx, var_decl->init->loc, "Global slices cannot have an initializer yet");
+  }
+}
 
 // Declares the parameters in a new scope and analyses the function body.
 static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
@@ -2563,8 +2639,12 @@ static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
 
 static void sema_check_decl(SemaContext *ctx, AstDecl *decl) {
   switch (decl->kind) {
-  case AST_DECL_STRUCT:
   case AST_DECL_INVALID:
+  case AST_DECL_STRUCT:
+    break;
+
+  case AST_DECL_GLOBAL_VAR:
+    sema_check_global_var(ctx, decl);
     break;
 
   case AST_DECL_FUNCTION:
@@ -2724,6 +2804,7 @@ void sema_init(SemaContext *ctx, CompilationUnit *comp_unit) {
   ctx->scope_depth = 0;
   ctx->next_symbol_id = 1;
   ctx->loop_depth = 0;
+  ctx->current_function = NULL;
 
   ctx->expr_types = NULL;
   da_set_len(ctx->expr_types, ast_expr_count() + 1);
@@ -2744,6 +2825,9 @@ static Symbol *decl_symbol(const AstDecl *decl) {
   switch (decl->kind) {
   case AST_DECL_STRUCT:
     return decl->decl_struct.symbol;
+
+  case AST_DECL_GLOBAL_VAR:
+    return decl->decl_global_var.symbol;
 
   case AST_DECL_FUNCTION:
     return decl->decl_function.symbol;

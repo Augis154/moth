@@ -325,6 +325,18 @@ void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
     }
     return;
 
+  case AST_DECL_GLOBAL_VAR:
+    printf("%sGlobal Variable Declaration: %s\n",
+           decl->decl_global_var.is_extern ? "Extern " : "",
+           decl->decl_global_var.name);
+    if (decl->decl_global_var.init) {
+      print_indent(1);
+      printf("Init: ");
+      debug_print_ast_expr(arena, decl->decl_global_var.init);
+      printf("\n");
+    }
+    return;
+
   case AST_DECL_FUNCTION:
     printf("%s%sFunction Declaration: %s\n",
            decl->decl_function.is_extern ? "Extern " : "",

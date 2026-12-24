@@ -425,15 +425,22 @@ static void qbe_write_aggregates(FILE *file, const IrModule *module) {
   }
 }
 
-// Writes `data $name = align N { b ... }` for every data item, one byte at a time.
+// Writes `data $name = align N { ... }` for every data item: its bytes, or `z SIZE` when it is zeroed.
 static void qbe_write_data(FILE *file, const IrModule *module) {
   for (size_t i = 0; i < da_len(module->data); i++) {
     const IrData *data = &module->data[i];
 
-    fprintf(file, "data $%s = align %u { b ", data->name, data->alignment);
+    if (data->is_extern) continue;
 
-    for (size_t j = 0; j < data->size; j++) {
-      fprintf(file, "%d ", data->bytes[j]);
+    fprintf(file, "data $%s = align %u { ", data->name, data->alignment);
+
+    if (data->bytes == NULL) {
+      fprintf(file, "z %u ", data->size);
+    } else {
+      fprintf(file, "b ");
+      for (size_t j = 0; j < data->size; j++) {
+        fprintf(file, "%d ", data->bytes[j]);
+      }
     }
 
     fprintf(file, "}\n");

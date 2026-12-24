@@ -311,6 +311,7 @@ struct AstStmt_ {
 typedef enum {
   AST_DECL_INVALID,
   AST_DECL_STRUCT,
+  AST_DECL_GLOBAL_VAR,
   AST_DECL_FUNCTION,
 } AstDeclKind;
 
@@ -329,6 +330,16 @@ typedef struct {
 
   Symbol *symbol; // Filled in by sema
 } AstDeclStruct;
+
+typedef struct {
+  const char *name;
+  AstType *type;
+  AstExpr *init;
+
+  bool is_extern;
+
+  Symbol *symbol; // Filled in by sema
+} AstDeclGlobalVar;
 
 typedef struct {
   SourceLoc loc;
@@ -362,6 +373,7 @@ struct AstDecl_ {
 
   union {
     AstDeclStruct decl_struct;
+    AstDeclGlobalVar decl_global_var;
     AstDeclFunction decl_function;
   };
 };
