@@ -4,6 +4,7 @@
 #include "ast.h"
 #include "ir.h"
 #include "lib/arena.h"
+#include "lib/str_table.h"
 #include "sema.h"
 
 #include <stdbool.h>
@@ -19,6 +20,8 @@ typedef struct {
 
   IrModule *module;
   uint32_t current_function_index;
+
+  StrTable const_data; // From the bytes of a constant data item to its id plus one
 
   uint32_t next_label;
 

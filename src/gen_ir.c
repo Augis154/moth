@@ -92,20 +92,21 @@ static IrAggId get_fields_agg_id(IrGenContext *ctx, Type *type) {
 static IrDataId get_data_id(IrGenContext *ctx, uint8_t *bytes, uint32_t size, uint32_t alignment) {
   IrModule *module = ctx->module;
 
-  for (uint32_t i = 0; i < da_len(module->data); i++) {
-    IrData *data = &module->data[i];
-    if (data->is_const && data->size == size && memcmp(data->bytes, bytes, size) == 0) {
-      return (IrDataId){i};
-    }
+  // The table has no value for a missing key, so it holds the id plus one
+  uintptr_t found = (uintptr_t)st_get_len(&ctx->const_data, (const char *)bytes, size);
+  if (found) {
+    return (IrDataId){(uint32_t)(found - 1)};
   }
 
+  uint32_t id = (uint32_t)da_len(module->data);
   char *name = arena_alloc(&ctx->arena, 16);
-  snprintf(name, 16, "data$%zu", da_len(module->data));
+  snprintf(name, 16, "data$%u", id);
 
   IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment, .is_const = true};
   da_append(module->data, data);
+  st_set_len(&ctx->const_data, (const char *)bytes, size, (void *)((uintptr_t)id + 1));
 
-  return (IrDataId){(uint32_t)da_len(module->data) - 1};
+  return (IrDataId){id};
 }
 
 static IrType get_ir_type(IrGenContext *ctx, Type *type) {
@@ -1366,10 +1367,11 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
   }
 
   IrFunction *func = get_current_function(ctx);
-  for (size_t i = da_len(ctx->entry_allocs); i > 0; i--) {
-    da_insert(func->instrs, 0, ctx->entry_allocs[i - 1]);
-  }
-  da_set_len(ctx->entry_allocs, 0);
+  da_append_many(ctx->entry_allocs, func->instrs, da_len(func->instrs));
+  da_free(func->instrs);
+
+  func->instrs = ctx->entry_allocs;
+  ctx->entry_allocs = NULL;
 }
 
 static void emit_decl(IrGenContext *ctx, AstDecl *decl) {
@@ -1396,6 +1398,7 @@ static void emit_decl(IrGenContext *ctx, AstDecl *decl) {
 
 void gen_ir_init(IrGenContext *ctx, uint32_t symbol_count) {
   ctx->arena = (Arena){0};
+  st_init(&ctx->const_data, 64);
 
   ctx->module = NULL;
   ctx->current_function_index = 0;
@@ -1441,6 +1444,7 @@ void gen_ir_free(IrGenContext *ctx) {
   da_free(ctx->symbol_to_data);
   da_free(ctx->entry_allocs);
 
+  st_free(&ctx->const_data);
   arena_free(&ctx->arena);
 }
 
