@@ -149,7 +149,9 @@ static void qbe_write_op(FILE *file, const IrModule *module, const IrFunction *f
     return;
   }
 
-  case IR_OP_COPY: {
+  // Truncation is a copy: the narrower register keeps the low bits
+  case IR_OP_COPY:
+  case IR_OP_TRUNC: {
     char type_char = reg_type_char(func, instr.res);
     fprintf(file, "  %%r%u =%c copy %%r%u\n", instr.res.id, type_char, instr.arg1.id);
     return;
@@ -185,30 +187,46 @@ static void qbe_write_op(FILE *file, const IrModule *module, const IrFunction *f
     return;
 
   case IR_OP_NOT:
-    fprintf(file, "  %%r%u =%c xor %%r%u, 1\n", instr.res.id, reg_type_char(func, instr.res), instr.arg1.id);
+  case IR_OP_BIT_NOT: {
+    // `!` flips the one bit of a bool, `~` every bit
+    int mask = instr.op == IR_OP_NOT ? 1 : -1;
+    fprintf(file, "  %%r%u =%c xor %%r%u, %d\n", instr.res.id, reg_type_char(func, instr.res), instr.arg1.id, mask);
     return;
+  }
 
-  case IR_OP_BIT_NOT:
-    fprintf(file, "  %%r%u =%c xor %%r%u, -1\n", instr.res.id, reg_type_char(func, instr.res), instr.arg1.id);
-    return;
-
-  // Binary arithmetic
+  // Binary arithmetic, bitwise operations and shifts
   case IR_OP_ADD:
   case IR_OP_SUB:
   case IR_OP_MUL:
-  case IR_OP_DIV: {
+  case IR_OP_DIV:
+  case IR_OP_MOD:
+  case IR_OP_BIT_OR:
+  case IR_OP_BIT_XOR:
+  case IR_OP_BIT_AND:
+  case IR_OP_SHL:
+  case IR_OP_SHR: {
+    // Only the first four have a float form
     static const char *op_names[][3] = {
       [IR_OP_ADD] = {[QBE_KIND_UNSIGNED] = "add", [QBE_KIND_SIGNED] = "add", [QBE_KIND_FLOAT] = "add"},
       [IR_OP_SUB] = {[QBE_KIND_UNSIGNED] = "sub", [QBE_KIND_SIGNED] = "sub", [QBE_KIND_FLOAT] = "sub"},
       [IR_OP_MUL] = {[QBE_KIND_UNSIGNED] = "mul", [QBE_KIND_SIGNED] = "mul", [QBE_KIND_FLOAT] = "mul"},
       [IR_OP_DIV] = {[QBE_KIND_UNSIGNED] = "udiv", [QBE_KIND_SIGNED] = "div", [QBE_KIND_FLOAT] = "div"},
+      [IR_OP_MOD] = {[QBE_KIND_UNSIGNED] = "urem", [QBE_KIND_SIGNED] = "rem"},
+      [IR_OP_BIT_OR] = {[QBE_KIND_UNSIGNED] = "or", [QBE_KIND_SIGNED] = "or"},
+      [IR_OP_BIT_XOR] = {[QBE_KIND_UNSIGNED] = "xor", [QBE_KIND_SIGNED] = "xor"},
+      [IR_OP_BIT_AND] = {[QBE_KIND_UNSIGNED] = "and", [QBE_KIND_SIGNED] = "and"},
+      [IR_OP_SHL] = {[QBE_KIND_UNSIGNED] = "shl", [QBE_KIND_SIGNED] = "shl"},
+      [IR_OP_SHR] = {[QBE_KIND_UNSIGNED] = "shr", [QBE_KIND_SIGNED] = "sar"},
     };
+
+    const char *op_name = op_names[instr.op][qbe_kind(func, instr.arg1)];
+    assert(op_name && "qbe_write_op: integer operation on a float");
 
     fprintf(file,
             "  %%r%u =%c %s %%r%u, %%r%u\n",
             instr.res.id,
             reg_type_char(func, instr.res),
-            op_names[instr.op][qbe_kind(func, instr.arg1)],
+            op_name,
             instr.arg1.id,
             instr.arg2.id);
     return;
@@ -237,36 +255,6 @@ static void qbe_write_op(FILE *file, const IrModule *module, const IrFunction *f
     return;
   }
 
-  // Integer-only operations: remainder, bitwise and shifts
-  case IR_OP_MOD:
-  case IR_OP_BIT_OR:
-  case IR_OP_BIT_XOR:
-  case IR_OP_BIT_AND:
-  case IR_OP_SHL:
-  case IR_OP_SHR: {
-    // Floats have none of these, so there is no float column
-    static const char *op_names[][2] = {
-      [IR_OP_MOD] = {[QBE_KIND_UNSIGNED] = "urem", [QBE_KIND_SIGNED] = "rem"},
-      [IR_OP_BIT_OR] = {[QBE_KIND_UNSIGNED] = "or", [QBE_KIND_SIGNED] = "or"},
-      [IR_OP_BIT_XOR] = {[QBE_KIND_UNSIGNED] = "xor", [QBE_KIND_SIGNED] = "xor"},
-      [IR_OP_BIT_AND] = {[QBE_KIND_UNSIGNED] = "and", [QBE_KIND_SIGNED] = "and"},
-      [IR_OP_SHL] = {[QBE_KIND_UNSIGNED] = "shl", [QBE_KIND_SIGNED] = "shl"},
-      [IR_OP_SHR] = {[QBE_KIND_UNSIGNED] = "shr", [QBE_KIND_SIGNED] = "sar"},
-    };
-
-    QbeKind kind = qbe_kind(func, instr.arg1);
-    assert(kind != QBE_KIND_FLOAT && "qbe_write_op: integer operation on a float");
-
-    fprintf(file,
-            "  %%r%u =%c %s %%r%u, %%r%u\n",
-            instr.res.id,
-            reg_type_char(func, instr.res),
-            op_names[instr.op][kind],
-            instr.arg1.id,
-            instr.arg2.id);
-    return;
-  }
-
   // Conversions between integer and float
   case IR_OP_ITOF: {
     char to_char = reg_type_char(func, instr.res);
@@ -288,23 +276,15 @@ static void qbe_write_op(FILE *file, const IrModule *module, const IrFunction *f
   }
 
   // Conversions that change the width of an integer
-  case IR_OP_SEXT: {
-    char to_char = reg_type_char(func, instr.res);
-    char from_char = reg_type_char(func, instr.arg1);
-
-    fprintf(file, "  %%r%u =%c exts%c %%r%u\n", instr.res.id, to_char, from_char, instr.arg1.id);
-    return;
-  }
+  case IR_OP_SEXT:
   case IR_OP_ZEXT: {
     char to_char = reg_type_char(func, instr.res);
     char from_char = reg_type_char(func, instr.arg1);
+    char sign_char = instr.op == IR_OP_SEXT ? 's' : 'u';
 
-    fprintf(file, "  %%r%u =%c extu%c %%r%u\n", instr.res.id, to_char, from_char, instr.arg1.id);
+    fprintf(file, "  %%r%u =%c ext%c%c %%r%u\n", instr.res.id, to_char, sign_char, from_char, instr.arg1.id);
     return;
   }
-  case IR_OP_TRUNC:
-    fprintf(file, "  %%r%u =%c copy %%r%u\n", instr.res.id, reg_type_char(func, instr.res), instr.arg1.id);
-    return;
 
   // Conversions that change the width of a float
   case IR_OP_FEXT:

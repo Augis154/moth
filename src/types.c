@@ -37,9 +37,7 @@ bool type_is_void(Type *type) {
 }
 
 bool type_is_bool(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
-  return type == type_bool;
+  return type == type_bool || type == type_error;
 }
 
 bool type_is_integer(Type *type) {
@@ -47,26 +45,20 @@ bool type_is_integer(Type *type) {
 }
 
 bool type_is_signed_integer(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
-  return type == type_i8 || type == type_i16 || type == type_i32 || type == type_i64 || type == type_untyped_int;
+  return type == type_error || type == type_i8 || type == type_i16 || type == type_i32 || type == type_i64 ||
+         type == type_untyped_int;
 }
 
 bool type_is_unsigned_integer(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
-  return type == type_u8 || type == type_u16 || type == type_u32 || type == type_u64 || type == type_untyped_int;
+  return type == type_error || type == type_u8 || type == type_u16 || type == type_u32 || type == type_u64 ||
+         type == type_untyped_int;
 }
 
 bool type_is_float(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
-  return type == type_f64 || type == type_f32 || type == type_untyped_float;
+  return type == type_error || type == type_f64 || type == type_f32 || type == type_untyped_float;
 }
 
 bool type_is_numeric(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
   return type_is_integer(type) || type_is_float(type);
 }
 
@@ -134,37 +126,10 @@ bool type_can_have_methods(Type *type) {
 }
 
 const char *type_display_name(Type *type) {
-  switch (type->kind) {
-  case TYPE_KIND_UNTYPED_INT:
-    return "integer literal";
-  case TYPE_KIND_UNTYPED_FLOAT:
-    return "float literal";
+  if (type->kind == TYPE_KIND_UNTYPED_INT) return "integer literal";
+  if (type->kind == TYPE_KIND_UNTYPED_FLOAT) return "float literal";
 
-  case TYPE_KIND_ERROR:
-  case TYPE_KIND_U8:
-  case TYPE_KIND_U16:
-  case TYPE_KIND_U32:
-  case TYPE_KIND_U64:
-  case TYPE_KIND_I8:
-  case TYPE_KIND_I16:
-  case TYPE_KIND_I32:
-  case TYPE_KIND_I64:
-  case TYPE_KIND_BOOL:
-  case TYPE_KIND_F32:
-  case TYPE_KIND_F64:
-  case TYPE_KIND_NULL:
-  case TYPE_KIND_VOID:
-  case TYPE_KIND_UNDEF:
-  case TYPE_KIND_POINTER:
-  case TYPE_KIND_RAW_POINTER:
-  case TYPE_KIND_ARRAY:
-  case TYPE_KIND_SLICE:
-  case TYPE_KIND_STRUCT:
-  case TYPE_KIND_FUNCTION:
-    return type->name;
-  }
-
-  UNREACHABLE("type_display_name: unhandled type kind");
+  return type->name;
 }
 
 bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
@@ -214,14 +179,10 @@ bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
 // Which operators a type supports
 
 bool type_is_comparable(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
   return type_is_numeric(type) || type_is_bool(type) || type_is_any_pointer(type) || type == type_null;
 }
 
 bool type_is_orderable(Type *type) {
-  if (!type) return false;
-  if (type == type_error) return true;
   return type_is_numeric(type) || type_is_raw_pointer(type);
 }
 
@@ -248,7 +209,7 @@ bool type_equals(Type *a, Type *b) {
   return false;
 }
 
-// Implicit conversions: every value of `from_type` is representable in `to_type`
+// Implicit conversions. They keep every value, except that an integer may be rounded when it becomes a float.
 bool type_can_widen_to(Type *from_type, Type *to_type) {
   if (!from_type || !to_type) return false;
   if (type_equals(from_type, to_type)) return true;
@@ -267,11 +228,8 @@ bool type_can_widen_to(Type *from_type, Type *to_type) {
     return type_is_unsigned_integer(to_type) ? to_type->size >= from_type->size : to_type->size > from_type->size;
   }
 
-  if (type_is_float(from_type) && type_is_float(to_type)) {
-    return to_type->size >= from_type->size;
-  }
-
-  if (type_is_integer(from_type) && type_is_float(to_type)) {
+  // An integer or a float converts to a float at least as wide
+  if (type_is_numeric(from_type) && type_is_float(to_type)) {
     return to_type->size >= from_type->size;
   }
 

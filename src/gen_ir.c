@@ -47,9 +47,7 @@ static IrAggId get_agg_id(IrGenContext *ctx, uint32_t alignment, const IrAggFiel
   snprintf(name, 16, "agg%zu", da_len(module->aggregates));
 
   IrAggregate agg = {.name = name, .alignment = alignment, .fields = NULL};
-  for (uint32_t i = 0; i < field_count; i++) {
-    da_append(agg.fields, fields[i]);
-  }
+  da_append_many(agg.fields, fields, field_count);
   da_append(module->aggregates, agg);
 
   return (IrAggId){(uint32_t)da_len(module->aggregates) - 1};
@@ -330,6 +328,11 @@ static IrReg emit_field_load(IrGenContext *ctx, IrReg object, uint32_t field_off
   return emit_load(ctx, emit_addr_offset(ctx, object, field_offset), field_type);
 }
 
+// Loads the pointer to the elements of the slice at `slice`.
+static IrReg emit_slice_ptr(IrGenContext *ctx, IrReg slice, Type *slice_type) {
+  return emit_field_load(ctx, slice, SLICE_PTR_FIELD(slice_type).offset, type_void_ptr);
+}
+
 // Stores `value` into `count` consecutive elements at `base`; `count` must be at least 1.
 static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_type, uint32_t count) {
   uint32_t elem_size = elem_type->size;
@@ -370,7 +373,11 @@ static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_typ
 // Zeroes a value of `type` at `base` with stores as wide as its alignment allows; the size of a type is a multiple
 // of its alignment.
 static void emit_zero(IrGenContext *ctx, IrReg base, Type *type) {
-  Type *unit_type = type->alignment >= 8 ? type_i64 : type->alignment >= 4 ? type_i32 : type_bool;
+  Type *unit_type = type->alignment >= 8   ? type_i64
+                    : type->alignment >= 4 ? type_i32
+                    : type->alignment >= 2 ? type_i16
+                                           : type_i8;
+
   IrReg zero = emit_int_const(ctx, 0, IR_INT(unit_type->size, false));
   emit_fill(ctx, base, zero, unit_type, type->size / unit_type->size);
 }
@@ -629,7 +636,7 @@ static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
   return result;
 }
 
-// Yields the address of a global's data item, which is found by name.
+// Yields the address of the data item of a global.
 static IrReg emit_global_addr(IrGenContext *ctx, Symbol *sym) {
   IrReg addr = type_is_aggregate(sym->type) ? new_reg_for(ctx, sym->type) : new_reg(ctx, IR_PTR);
   emit_ir_instr(ctx, IR_OP_GLOBAL_ADDR, .res = addr, .data = get_symbol_data(ctx, sym));
@@ -706,8 +713,7 @@ static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr 
   Type *target_type = target_expr->type;
 
   if (type_is_slice(target_type)) {
-    uint32_t slice_ptr_offset = SLICE_PTR_FIELD(target_type).offset;
-    target = emit_field_load(ctx, target, slice_ptr_offset, type_void_ptr);
+    target = emit_slice_ptr(ctx, target, target_type);
   }
 
   return emit_elem_addr(ctx, target, index, type_elem(target_type)->size);
@@ -763,8 +769,7 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
   IrReg data = target;
 
   if (type_is_slice(target_type)) {
-    uint32_t slice_ptr_offset = SLICE_PTR_FIELD(target_type).offset;
-    data = emit_field_load(ctx, target, slice_ptr_offset, type_void_ptr);
+    data = emit_slice_ptr(ctx, target, target_type);
   }
 
   IrReg start = slice_expr->start ? emit_expr(ctx, slice_expr->start) : emit_int_const(ctx, 0, IR_I64);
@@ -840,17 +845,8 @@ static IrReg emit_expr_unary(IrGenContext *ctx, AstExpr *expr) {
 }
 
 // `ptr +- int` moves by whole elements and `ptr - ptr` counts them, so offsets are scaled by the pointee size.
-static IrReg emit_pointer_arithmetic(IrGenContext *ctx, AstExpr *expr) {
-  AstExprBinary *binary_expr = &expr->expr_binary;
-
-  AstExpr *left_expr = binary_expr->left;
-  AstExpr *right_expr = binary_expr->right;
-  Type *left_type = left_expr->type;
-  Type *right_type = right_expr->type;
-
-  IrReg left = emit_expr(ctx, left_expr);
-  IrReg right = emit_expr(ctx, right_expr);
-
+static IrReg emit_pointer_arithmetic(IrGenContext *ctx, BinaryOp op, IrReg left, Type *left_type, IrReg right,
+                                     Type *right_type) {
   bool left_is_ptr = type_is_raw_pointer(left_type);
   bool right_is_ptr = type_is_raw_pointer(right_type);
 
@@ -881,7 +877,22 @@ static IrReg emit_pointer_arithmetic(IrGenContext *ctx, AstExpr *expr) {
 
   IrReg result = new_reg(ctx, IR_PTR);
 
-  emit_ir_instr(ctx, get_binary_ir_op(binary_expr->op), .res = result, .arg1 = ptr, .arg2 = offset);
+  emit_ir_instr(ctx, get_binary_ir_op(op), .res = result, .arg1 = ptr, .arg2 = offset);
+
+  return result;
+}
+
+// Applies `op` to two values, giving a value of `result_type`.
+static IrReg emit_binary_op(IrGenContext *ctx, BinaryOp op, IrReg left, Type *left_type, IrReg right, Type *right_type,
+                            Type *result_type) {
+  bool is_additive = op == BINOP_ADD || op == BINOP_SUB;
+  if (is_additive && (type_is_raw_pointer(left_type) || type_is_raw_pointer(right_type))) {
+    return emit_pointer_arithmetic(ctx, op, left, left_type, right, right_type);
+  }
+
+  IrReg result = new_reg_for(ctx, result_type);
+
+  emit_ir_instr(ctx, get_binary_ir_op(op), .res = result, .arg1 = left, .arg2 = right);
 
   return result;
 }
@@ -891,20 +902,11 @@ static IrReg emit_expr_binary(IrGenContext *ctx, AstExpr *expr) {
 
   AstExprBinary *binary_expr = &expr->expr_binary;
 
-  BinaryOp op = binary_expr->op;
-  bool is_arithmetic = op == BINOP_ADD || op == BINOP_SUB;
-  if (is_arithmetic &&
-      (type_is_raw_pointer(binary_expr->left->type) || type_is_raw_pointer(binary_expr->right->type))) {
-    return emit_pointer_arithmetic(ctx, expr);
-  }
-
   IrReg left = emit_expr(ctx, binary_expr->left);
   IrReg right = emit_expr(ctx, binary_expr->right);
-  IrReg result = new_reg_for(ctx, expr->type);
 
-  emit_ir_instr(ctx, get_binary_ir_op(binary_expr->op), .res = result, .arg1 = left, .arg2 = right);
-
-  return result;
+  return emit_binary_op(
+    ctx, binary_expr->op, left, binary_expr->left->type, right, binary_expr->right->type, expr->type);
 }
 
 // `&&` and `||` evaluate the right operand only when the left one does not decide the result.
@@ -973,14 +975,7 @@ static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   Type *target_type = target_expr->type;
   if (assign_expr->is_compound) {
     IrReg current = emit_load(ctx, target_addr, target_type);
-
-    if (type_is_raw_pointer(target_type)) {
-      value = emit_scaled_offset(ctx, value, target_type->pointer.base_type->size);
-    }
-
-    IrReg result = new_reg_for(ctx, target_type);
-    emit_ir_instr(ctx, get_binary_ir_op(assign_expr->compound_op), .res = result, .arg1 = current, .arg2 = value);
-    value = result;
+    value = emit_binary_op(ctx, assign_expr->compound_op, current, target_type, value, value_expr->type, target_type);
   }
 
   emit_store(ctx, value, target_addr, target_type);
@@ -1107,7 +1102,6 @@ static void emit_stmt_return(IrGenContext *ctx, AstStmt *stmt) {
 
 static void emit_stmt_break(IrGenContext *ctx, AstStmt *stmt) {
   UNUSED(stmt);
-  assert(stmt && "emit_stmt_break: stmt is NULL");
   assert(ctx->current_loop && "emit_stmt_break: break statement not within a loop");
 
   emit_ir_instr(ctx, IR_OP_JUMP, .target = ctx->current_loop->break_label);
@@ -1115,7 +1109,6 @@ static void emit_stmt_break(IrGenContext *ctx, AstStmt *stmt) {
 
 static void emit_stmt_continue(IrGenContext *ctx, AstStmt *stmt) {
   UNUSED(stmt);
-  assert(stmt && "emit_stmt_continue: stmt is NULL");
   assert(ctx->current_loop && "emit_stmt_continue: continue statement not within a loop");
 
   emit_ir_instr(ctx, IR_OP_JUMP, .target = ctx->current_loop->continue_label);

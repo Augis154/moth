@@ -164,6 +164,14 @@ static bool parse_variable(Parser *parser, const char **out_name, AstType **out_
   return true;
 }
 
+// Moves a dynamic array into the arena, frees it and stores its length in `count`.
+static void *move_to_arena(Parser *parser, void *array, size_t elem_size, uint32_t *count) {
+  *count = da_len(array);
+  void *copy = arena_copy_array(&parser->comp_unit->arena, array, *count, elem_size);
+  da_free(array);
+  return copy;
+}
+
 // Error recovery
 
 // Whether `kind` starts a statement or a declaration; such a token never occurs inside an expression or a type.
@@ -530,17 +538,23 @@ static UnaryOp get_unary_op(TokenKind kind) {
   }
 }
 
+// The operator of a binary expression, or the one a compound assignment applies.
 static BinaryOp get_binary_op(TokenKind kind) {
   switch (kind) {
   case TOKEN_PLUS:
+  case TOKEN_PLUS_EQ:
     return BINOP_ADD;
   case TOKEN_MINUS:
+  case TOKEN_MINUS_EQ:
     return BINOP_SUB;
   case TOKEN_STAR:
+  case TOKEN_STAR_EQ:
     return BINOP_MUL;
   case TOKEN_SLASH:
+  case TOKEN_SLASH_EQ:
     return BINOP_DIV;
   case TOKEN_PERCENT:
+  case TOKEN_PERCENT_EQ:
     return BINOP_MOD;
 
   case TOKEN_EQ:
@@ -557,36 +571,18 @@ static BinaryOp get_binary_op(TokenKind kind) {
     return BINOP_GREATER_EQ;
 
   case TOKEN_PIPE:
-    return BINOP_BIT_OR;
-  case TOKEN_CARET:
-    return BINOP_BIT_XOR;
-  case TOKEN_AMP:
-    return BINOP_BIT_AND;
-  case TOKEN_SHL:
-    return BINOP_SHL;
-  case TOKEN_SHR:
-    return BINOP_SHR;
-
-  // Compound assignment
-  case TOKEN_PLUS_EQ:
-    return BINOP_ADD;
-  case TOKEN_MINUS_EQ:
-    return BINOP_SUB;
-  case TOKEN_STAR_EQ:
-    return BINOP_MUL;
-  case TOKEN_SLASH_EQ:
-    return BINOP_DIV;
-  case TOKEN_PERCENT_EQ:
-    return BINOP_MOD;
-
   case TOKEN_PIPE_EQ:
     return BINOP_BIT_OR;
+  case TOKEN_CARET:
   case TOKEN_CARET_EQ:
     return BINOP_BIT_XOR;
+  case TOKEN_AMP:
   case TOKEN_AMP_EQ:
     return BINOP_BIT_AND;
+  case TOKEN_SHL:
   case TOKEN_SHL_EQ:
     return BINOP_SHL;
+  case TOKEN_SHR:
   case TOKEN_SHR_EQ:
     return BINOP_SHR;
 
@@ -866,11 +862,8 @@ static AstExpr *parse_expr_array_literal(Parser *parser) {
     return NULL;
   }
 
-  uint32_t element_count = da_len(elements);
   array_literal_expr->list.elements =
-    arena_copy_array(&parser->comp_unit->arena, elements, element_count, sizeof(AstArrayElement));
-  array_literal_expr->list.element_count = element_count;
-  da_free(elements);
+    move_to_arena(parser, elements, sizeof(AstArrayElement), &array_literal_expr->list.element_count);
 
   return expr;
 }
@@ -931,11 +924,8 @@ static AstExpr *parse_struct_literal(Parser *parser, AstType *ast_type, SourceLo
     return NULL;
   }
 
-  uint32_t field_count = da_len(fields);
   expr->expr_struct_literal.fields =
-    arena_copy_array(&parser->comp_unit->arena, fields, field_count, sizeof(AstExprStructLiteralField));
-  expr->expr_struct_literal.field_count = field_count;
-  da_free(fields);
+    move_to_arena(parser, fields, sizeof(AstExprStructLiteralField), &expr->expr_struct_literal.field_count);
 
   return expr;
 }
@@ -1075,10 +1065,7 @@ static AstExpr *parse_expr_call(Parser *parser, AstExpr *left) {
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_CALL, left->loc);
   expr->expr_call.callee = left;
 
-  uint32_t arg_count = da_len(args);
-  expr->expr_call.args = arena_copy_array(&parser->comp_unit->arena, args, arg_count, sizeof(AstExpr *));
-  expr->expr_call.arg_count = arg_count;
-  da_free(args);
+  expr->expr_call.args = move_to_arena(parser, args, sizeof(AstExpr *), &expr->expr_call.arg_count);
 
   return expr;
 }
@@ -1201,12 +1188,7 @@ static AstStmt *parse_stmt_block(Parser *parser) {
   consume(parser, TOKEN_RBRACE, "Expected '}' to end block.");
 
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_BLOCK, start_loc);
-
-  AstStmt **stmt_array = arena_copy_array(&parser->comp_unit->arena, stmts, da_len(stmts), sizeof(AstStmt *));
-
-  stmt->stmt_block.stmts = stmt_array;
-  stmt->stmt_block.stmt_count = da_len(stmts);
-  da_free(stmts);
+  stmt->stmt_block.stmts = move_to_arena(parser, stmts, sizeof(AstStmt *), &stmt->stmt_block.stmt_count);
 
   return stmt;
 }
@@ -1456,10 +1438,8 @@ static AstDecl *parse_decl_struct(Parser *parser) {
     return NULL;
   }
 
-  uint32_t field_count = da_len(fields);
-  AstStructField *field_array =
-    arena_copy_array(&parser->comp_unit->arena, fields, field_count, sizeof(AstStructField));
-  da_free(fields);
+  uint32_t field_count;
+  AstStructField *field_array = move_to_arena(parser, fields, sizeof(AstStructField), &field_count);
 
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_STRUCT, start_loc);
   decl->decl_struct.name = struct_name;
@@ -1562,9 +1542,8 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
     params_ok = false;
   }
 
-  uint32_t param_count = da_len(params);
-  AstParam *param_array = arena_copy_array(&parser->comp_unit->arena, params, param_count, sizeof(AstParam));
-  da_free(params);
+  uint32_t param_count;
+  AstParam *param_array = move_to_arena(parser, params, sizeof(AstParam), &param_count);
 
   AstType *return_ast_type = NULL;
   bool has_return_type = match(parser, TOKEN_COLON);
@@ -1602,7 +1581,7 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
   return decl;
 }
 
-// 'extern' function_declaration  -- a declaration without a body, defined outside this program.
+// 'extern' ( function | variable )  -- a declaration of something defined outside this program.
 static AstDecl *parse_decl_extern(Parser *parser) {
   expect(parser, TOKEN_EXTERN);
 
@@ -1614,13 +1593,13 @@ static AstDecl *parse_decl_extern(Parser *parser) {
     return parse_decl_function(parser, true);
 
   default:
-    error_at(parser, parser->previous, "Expected 'fn' after 'extern'.");
+    error_at(parser, parser->previous, "Expected 'fn' or 'var' after 'extern'.");
   }
 
   return NULL;
 }
 
-// declaration := struct | function | 'extern' function  -- recovers to the next declaration on anything else.
+// declaration := struct | [ 'extern' ] ( function | variable )  -- on anything else, skips to the next declaration.
 AstDecl *parse_decl(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_STRUCT:
@@ -1766,12 +1745,7 @@ AstProgram *parse_program(Parser *parser) {
 
   AstProgram *program = arena_calloc(&parser->comp_unit->arena, sizeof(AstProgram));
 
-  AstDecl **decl_array = arena_copy_array(&parser->comp_unit->arena, decls, da_len(decls), sizeof(AstDecl *));
-
-  program->decls = decl_array;
-  program->decl_count = da_len(decls);
-
-  da_free(decls);
+  program->decls = move_to_arena(parser, decls, sizeof(AstDecl *), &program->decl_count);
 
   return program;
 }

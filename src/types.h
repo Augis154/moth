@@ -164,7 +164,7 @@ Type *type_raw_pointer_to(CompilationUnit *comp_unit, Type *base_type);
 Type *type_array_of(CompilationUnit *comp_unit, Type *elem_type, uint32_t length);
 // Builds the type `[]element`
 Type *type_slice_of(CompilationUnit *comp_unit, Type *elem_type);
-// The element type of an array or a slice
+// The element type of an array, a slice or a raw pointer
 Type *type_elem(Type *type);
 // The concrete type an untyped literal takes when nothing else decides it
 Type *type_default(Type *type);

@@ -48,8 +48,7 @@ static void scope_exit(SemaContext *ctx, uint32_t outer_start) {
   ctx->scope_depth--;
 }
 
-// Allocates a symbol; `name` must be interned. It is not added to any scope. A local of an aggregate type always lives
-// in memory.
+// Allocates a symbol; `name` must be interned. It is not added to any scope.
 static Symbol *symbol_new(SemaContext *ctx, const char *name, SymbolKind kind, Type *type, SourceLoc loc) {
   Symbol *sym = arena_alloc(&ctx->comp_unit->arena, sizeof(Symbol));
   *sym = (Symbol){
@@ -64,7 +63,7 @@ static Symbol *symbol_new(SemaContext *ctx, const char *name, SymbolKind kind, T
 }
 
 // Finds `name` declared directly in the current scope; `name` must be interned. The global scope is large, so it is
-// indexed by the compilation unit's symbol table; nested scopes are small and scanned linearly.
+// indexed by the symbol table; nested scopes are small and scanned linearly.
 static Symbol *scope_lookup_current(SemaContext *ctx, const char *name) {
   if (ctx->scope_depth == 0) {
     return st_get(&ctx->symbol_table, name);
@@ -125,14 +124,6 @@ static const char *mangle_name(SemaContext *ctx, Type *owner_type, const char *n
 
   arena_rollback(&ctx->comp_unit->arena, mark);
   return interned;
-}
-
-// Finds the method `name` of `owner_type`; methods are global, so locals are not searched.
-static Symbol *scope_lookup_method(SemaContext *ctx, Type *owner_type, const char *name) {
-  assert(owner_type && "scope_lookup_method: owner_type is NULL");
-  assert(name && "scope_lookup_method: name is NULL");
-
-  return st_get(&ctx->symbol_table, mangle_name(ctx, owner_type, name));
 }
 
 // Declares `name` in the current scope; returns NULL if it is already declared there. Every name that reaches sema
@@ -965,7 +956,7 @@ static Type *sema_type_addr_of(SemaContext *ctx, const AstExpr *expr) {
   return type_pointer_to(ctx->comp_unit, operand->type);
 }
 
-// Types `&x`: an lvalue operand, giving a pointer to it. A variable whose address is taken lives in memory.
+// Types `&x`: an lvalue operand, giving a pointer to it.
 static Type *sema_expr_addr_of(SemaContext *ctx, AstExpr *expr) {
   AstExpr *operand = expr->expr_addr_of.operand;
 
@@ -1151,9 +1142,9 @@ static Symbol *sema_named_type_sym(SemaContext *ctx, AstExpr *expr) {
   return sym && sym->kind == SYMBOL_TYPE ? sym : NULL;
 }
 
-// Finds the method `name` of `owner_type`, or reports at `loc` that there is none.
+// Finds the method `name` of `owner_type`, or reports at `loc` that there is none. Methods are global.
 static Symbol *sema_find_method(SemaContext *ctx, SourceLoc loc, Type *owner_type, const char *name) {
-  Symbol *method_sym = scope_lookup_method(ctx, owner_type, name);
+  Symbol *method_sym = st_get(&ctx->symbol_table, mangle_name(ctx, owner_type, name));
   if (!method_sym) {
     sema_error(ctx, loc, "Type '%s' has no method named '%s'", type_display_name(owner_type), name);
   }
@@ -1308,13 +1299,6 @@ static Symbol *sema_call_function(SemaContext *ctx, AstExpr *expr) {
   return func_sym;
 }
 
-// Resolves the callee of a static method call `Type.name(...)`; `type_sym` is the type the callee names.
-static Symbol *sema_call_static_method(SemaContext *ctx, AstExpr *expr, Symbol *type_sym) {
-  AstExpr *callee = expr->expr_call.callee;
-
-  return sema_find_method(ctx, callee->loc, type_sym->type, callee->expr_member.member);
-}
-
 // Resolves the callee of an instance method call `object.name(...)` and gives the receiver of the call: the object, or
 // `&object` or `object.*` when the method takes a pointer to it or the object is a pointer.
 static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExpr **receiver_out) {
@@ -1383,7 +1367,10 @@ static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr, AstExpr **recei
   case AST_EXPR_MEMBER: {
     Symbol *type_sym = sema_named_type_sym(ctx, callee->expr_member.object);
 
-    return type_sym ? sema_call_static_method(ctx, expr, type_sym) : sema_call_instance_method(ctx, expr, receiver);
+    // `Type.name(...)` is a static method, which takes no receiver
+    if (type_sym) return sema_find_method(ctx, callee->loc, type_sym->type, callee->expr_member.member);
+
+    return sema_call_instance_method(ctx, expr, receiver);
   }
 
   default:
@@ -1827,14 +1814,11 @@ static Type *sema_expr_logical(SemaContext *ctx, AstExpr *expr) {
   return type_bool;
 }
 
-// Types a cast node. Implicit casts are created by sema_coerce() with their type already set.
+// Types `value as T`.
 static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
   AstExprCast *cast_expr = &expr->expr_cast;
 
-  if (cast_expr->implicit) {
-    return expr->type;
-  }
-
+  assert(!cast_expr->implicit && "sema_coerce types implicit casts, and nothing is analysed twice");
   assert(cast_expr->target_type && "Missing cast target");
 
   AstExpr *operand = cast_expr->operand;
@@ -1962,14 +1946,6 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
 
   if (target_type == type_error || value_type == type_error) {
     return type_error;
-  }
-
-  if (target->kind == AST_EXPR_IDENTIFIER) {
-    Symbol *target_sym = target->expr_identifier.symbol;
-    if (!target_sym || (target_sym->kind != SYMBOL_LOCAL_VAR && target_sym->kind != SYMBOL_GLOBAL_VAR)) {
-      sema_error(ctx, expr->loc, "Invalid assignment target: '%s' is not a variable", target->expr_identifier.name);
-      return type_error;
-    }
   }
 
   if (assign_expr->is_compound) {
@@ -2258,16 +2234,20 @@ static void sema_stmt_continue(SemaContext *ctx, AstStmt *stmt) {
   }
 }
 
+// Analyses the condition of an `if` or a `while`, which `keyword` names.
+static void sema_condition(SemaContext *ctx, AstExpr *condition, const char *keyword) {
+  Type *type = sema_expr(ctx, condition);
+
+  if (type != type_bool && type != type_error) {
+    sema_error(
+      ctx, condition->loc, "Condition in '%s' must be of type 'bool', got '%s'", keyword, type_display_name(type));
+  }
+}
+
 static void sema_stmt_if(SemaContext *ctx, AstStmt *stmt) {
   AstStmtIf *if_stmt = &stmt->stmt_if;
 
-  Type *condition_type = sema_expr(ctx, if_stmt->condition);
-  if (condition_type != type_bool && condition_type != type_error) {
-    sema_error(ctx,
-               if_stmt->condition->loc,
-               "Condition in 'if' must be of type 'bool', got '%s'",
-               type_display_name(condition_type));
-  }
+  sema_condition(ctx, if_stmt->condition, "if");
 
   sema_stmt(ctx, if_stmt->then_branch);
   if (if_stmt->else_branch) {
@@ -2278,13 +2258,7 @@ static void sema_stmt_if(SemaContext *ctx, AstStmt *stmt) {
 static void sema_stmt_while(SemaContext *ctx, AstStmt *stmt) {
   AstStmtWhile *while_stmt = &stmt->stmt_while;
 
-  Type *condition_type = sema_expr(ctx, while_stmt->condition);
-  if (condition_type != type_bool && condition_type != type_error) {
-    sema_error(ctx,
-               while_stmt->condition->loc,
-               "Condition in 'while' must be of type 'bool', got '%s'",
-               type_display_name(condition_type));
-  }
+  sema_condition(ctx, while_stmt->condition, "while");
 
   ctx->loop_depth++;
   sema_stmt(ctx, while_stmt->body);
@@ -2602,19 +2576,19 @@ static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
 // Defaults: parameter, field and global values
 
 // Types a default value in place: a literal that converts to `type`. `what` and `name` are for errors.
-static bool sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
+static void sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
   AstExpr *value = *slot;
 
   Type *value_type = sema_expr_hint(ctx, value, type);
   if (value_type == type_error) {
-    return false;
+    return;
   }
 
   bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
 
   if (value->kind != AST_EXPR_LITERAL && !empty_struct) {
     sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
-    return false;
+    return;
   }
 
   if (!type_can_widen_to(value_type, type)) {
@@ -2625,12 +2599,10 @@ static bool sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, con
                name,
                type_display_name(value_type),
                type_display_name(type));
-    return false;
+    return;
   }
 
   sema_coerce(ctx, slot, type);
-
-  return true;
 }
 
 // Types the default values of the fields of a struct and records them in its type.
@@ -2880,30 +2852,18 @@ static Type *sema_type_named(SemaContext *ctx, AstType *ast_type, bool need_comp
   return sym->type;
 }
 
-// Resolves `*T`.
-static Type *sema_type_pointer(SemaContext *ctx, AstType *ast_type, bool need_complete) {
-  UNUSED(need_complete);
+// Resolves `*T` and `[*]T`.
+static Type *sema_type_pointer(SemaContext *ctx, AstType *ast_type) {
+  bool is_raw = ast_type->kind == AST_TYPE_RAW_POINTER;
+  AstType *base_ast_type = is_raw ? ast_type->type_raw_pointer.base_type : ast_type->type_pointer.base_type;
 
-  Type *base_type = sema_type_impl(ctx, ast_type->type_pointer.base_type, false);
-
-  if (base_type == type_error) {
-    return type_error;
-  }
-
-  return type_pointer_to(ctx->comp_unit, base_type);
-}
-
-// Resolves `[*]T`.
-static Type *sema_type_raw_pointer(SemaContext *ctx, AstType *ast_type, bool need_complete) {
-  UNUSED(need_complete);
-
-  Type *base_type = sema_type_impl(ctx, ast_type->type_raw_pointer.base_type, false);
+  Type *base_type = sema_type_impl(ctx, base_ast_type, false);
 
   if (base_type == type_error) {
     return type_error;
   }
 
-  return type_raw_pointer_to(ctx->comp_unit, base_type);
+  return is_raw ? type_raw_pointer_to(ctx->comp_unit, base_type) : type_pointer_to(ctx->comp_unit, base_type);
 }
 
 // Resolves `[N]T`: the length must be a positive integer literal.
@@ -2950,9 +2910,7 @@ static Type *sema_type_array(SemaContext *ctx, AstType *ast_type, bool need_comp
 }
 
 // Resolves `[]T`.
-static Type *sema_type_slice(SemaContext *ctx, AstType *ast_type, bool need_complete) {
-  UNUSED(need_complete);
-
+static Type *sema_type_slice(SemaContext *ctx, AstType *ast_type) {
   Type *elem_type = sema_type_impl(ctx, ast_type->type_slice.elem_type, false);
 
   if (elem_type == type_error) {
@@ -2979,13 +2937,12 @@ static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type, bool need_compl
   case AST_TYPE_NAMED:
     return sema_type_named(ctx, ast_type, need_complete);
   case AST_TYPE_POINTER:
-    return sema_type_pointer(ctx, ast_type, need_complete);
   case AST_TYPE_RAW_POINTER:
-    return sema_type_raw_pointer(ctx, ast_type, need_complete);
+    return sema_type_pointer(ctx, ast_type);
   case AST_TYPE_ARRAY:
     return sema_type_array(ctx, ast_type, need_complete);
   case AST_TYPE_SLICE:
-    return sema_type_slice(ctx, ast_type, need_complete);
+    return sema_type_slice(ctx, ast_type);
   }
 
   sema_error(ctx, ast_type->loc, "Unknown type kind");

@@ -196,8 +196,9 @@ static Token identifier(Lexer *lex) {
 }
 
 // The error for a quoted literal that starts on `start_line` and never ends.
-static Token unterminated_token(Lexer *lex, uint32_t start_line) {
-  Token token = error_token(lex, "Unterminated string");
+static Token unterminated_token(Lexer *lex, TokenKind kind, uint32_t start_line) {
+  const char *message = kind == TOKEN_CHAR ? "Unterminated character literal" : "Unterminated string";
+  Token token = error_token(lex, message);
   token.loc.line = start_line;
   return token;
 }
@@ -209,11 +210,11 @@ static Token quoted(Lexer *lex, char end, TokenKind kind) {
   while (true) {
     char c = peek(lex);
 
-    if (c == '\0') return unterminated_token(lex, start_line);
+    if (c == '\0') return unterminated_token(lex, kind, start_line);
     if (c == end) break;
 
     if (c == '\\') advance(lex);
-    if (peek(lex) == '\0') return unterminated_token(lex, start_line);
+    if (peek(lex) == '\0') return unterminated_token(lex, kind, start_line);
 
     advance(lex);
   }

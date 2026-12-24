@@ -12,7 +12,7 @@
 
 // Compilation unit functions
 
-void comp_unit_init(CompilationUnit *comp_unit) {
+static void comp_unit_init(CompilationUnit *comp_unit) {
   comp_unit->filename = NULL;
   comp_unit->source = NULL;
   comp_unit->source_len = 0;
@@ -24,7 +24,7 @@ void comp_unit_init(CompilationUnit *comp_unit) {
   comp_unit->had_error = false;
 }
 
-void comp_unit_free(CompilationUnit *comp_unit) {
+static void comp_unit_free(CompilationUnit *comp_unit) {
   if (comp_unit->source) {
     free((void *)comp_unit->source);
     comp_unit->source = NULL;
@@ -35,7 +35,7 @@ void comp_unit_free(CompilationUnit *comp_unit) {
   arena_free(&comp_unit->arena);
 }
 
-void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *filename) {
+static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *filename) {
   comp_unit->filename = filename;
 
   FILE *file = fopen(filename, "rb");
@@ -80,32 +80,23 @@ void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *filename
 
 // Compilation pipeline
 
-bool compile_file(const char *input_path, const char *output_path) {
-  CompilationUnit comp_unit;
-  comp_unit_init(&comp_unit);
-
-  comp_unit_read_source_file(&comp_unit, input_path);
-  if (comp_unit.had_error) {
-    comp_unit_free(&comp_unit);
-    return false;
-  }
+// Runs every stage on the file; false after reporting an error.
+static bool compile_unit(CompilationUnit *comp_unit, const char *input_path, const char *output_path) {
+  comp_unit_read_source_file(comp_unit, input_path);
+  if (comp_unit->had_error) return false;
 
   Parser parser;
-  parser_init(&parser, &comp_unit);
+  parser_init(&parser, comp_unit);
 
   AstProgram *program = parse_program(&parser);
-  if (comp_unit.had_error) {
-    comp_unit_free(&comp_unit);
-    return false;
-  }
+  if (comp_unit->had_error) return false;
 
   SemaContext sema_ctx;
-  sema_init(&sema_ctx, &comp_unit);
+  sema_init(&sema_ctx, comp_unit);
 
   sema_program(&sema_ctx, program);
-  if (comp_unit.had_error) {
+  if (comp_unit->had_error) {
     sema_free(&sema_ctx);
-    comp_unit_free(&comp_unit);
     return false;
   }
 
@@ -115,11 +106,20 @@ bool compile_file(const char *input_path, const char *output_path) {
 
   // The module does not point into the front end, so the AST, symbols and types can go
   sema_free(&sema_ctx);
-  arena_free(&comp_unit.arena);
+  arena_free(&comp_unit->arena);
 
   bool ok = gen_qbe(output_path, ir_ctx.module);
 
   gen_ir_free(&ir_ctx);
+
+  return ok;
+}
+
+bool compile_file(const char *input_path, const char *output_path) {
+  CompilationUnit comp_unit;
+  comp_unit_init(&comp_unit);
+
+  bool ok = compile_unit(&comp_unit, input_path, output_path);
   comp_unit_free(&comp_unit);
 
   return ok;

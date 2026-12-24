@@ -20,11 +20,6 @@ typedef struct {
   bool had_error;
 } CompilationUnit;
 
-void comp_unit_init(CompilationUnit *comp_unit);
-void comp_unit_free(CompilationUnit *comp_unit);
-
-void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *filename);
-
 bool compile_file(const char *input_path, const char *output_path);
 
 #endif // COMPILER_H
