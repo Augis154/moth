@@ -2,8 +2,8 @@
 #define GEN_IR_H
 
 #include "ast.h"
-#include "compiler.h"
 #include "ir.h"
+#include "lib/arena.h"
 #include "sema.h"
 
 #include <stdbool.h>
@@ -15,7 +15,7 @@ typedef struct LoopLabels_ {
 } LoopLabels;
 
 typedef struct {
-  CompilationUnit *comp_unit;
+  Arena arena; // Holds the module and what it points to, apart from interned strings
 
   IrModule *module;
   uint32_t current_function_index;
@@ -30,7 +30,7 @@ typedef struct {
   bool block_terminated;
 } IrGenContext;
 
-void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, uint32_t symbol_count);
+void gen_ir_init(IrGenContext *ctx, uint32_t symbol_count);
 void gen_ir_free(IrGenContext *ctx);
 
 void gen_ir(IrGenContext *ctx, AstProgram *program);

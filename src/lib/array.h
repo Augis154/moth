@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ARRAY_INITIAL_CAPACITY 256
+#define ARRAY_INITIAL_CAPACITY 8
 
 #define da_head(array) ((size_t *)(array) - 2)
 

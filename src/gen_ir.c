@@ -43,7 +43,7 @@ static IrAggId get_agg_id(IrGenContext *ctx, uint32_t alignment, const IrAggFiel
     }
   }
 
-  char *name = arena_alloc(&ctx->comp_unit->arena, 16);
+  char *name = arena_alloc(&ctx->arena, 16);
   snprintf(name, 16, "agg%zu", da_len(module->aggregates));
 
   IrAggregate agg = {.name = name, .alignment = alignment, .fields = NULL};
@@ -99,7 +99,7 @@ static IrDataId get_data_id(IrGenContext *ctx, uint8_t *bytes, uint32_t size, ui
     }
   }
 
-  char *name = arena_alloc(&ctx->comp_unit->arena, 16);
+  char *name = arena_alloc(&ctx->arena, 16);
   snprintf(name, 16, "data$%zu", da_len(module->data));
 
   IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment, .is_const = true};
@@ -803,7 +803,7 @@ static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
 
   const TypeFunction *func_type = &callee_sym->type->function;
 
-  IrReg *args = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * call_expr->arg_count);
+  IrReg *args = arena_alloc(&ctx->arena, sizeof(IrReg) * call_expr->arg_count);
 
   for (uint32_t i = 0; i < call_expr->arg_count; i++) {
     args[i] = emit_call_arg(ctx, call_expr->args[i]);
@@ -1303,7 +1303,7 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
   IrData data = {.name = global_var_decl->symbol->name, .size = type->size, .alignment = type->alignment};
 
   if (global_var_decl->init) {
-    data.bytes = arena_calloc(&ctx->comp_unit->arena, type->size);
+    data.bytes = arena_calloc(&ctx->arena, type->size);
     write_constant(ctx, &data, 0, type, global_var_decl->init);
   }
 
@@ -1346,7 +1346,7 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
 
   if (param_count > 0) {
     IrFunction *func = get_current_function(ctx);
-    func->params = arena_alloc(&ctx->comp_unit->arena, sizeof(IrReg) * param_count);
+    func->params = arena_alloc(&ctx->arena, sizeof(IrReg) * param_count);
 
     for (uint32_t i = 0; i < param_count; i++) {
       Symbol *sym = func_decl->params[i].symbol;
@@ -1394,8 +1394,8 @@ static void emit_decl(IrGenContext *ctx, AstDecl *decl) {
 
 // IR generation public functions
 
-void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, uint32_t symbol_count) {
-  ctx->comp_unit = comp_unit;
+void gen_ir_init(IrGenContext *ctx, uint32_t symbol_count) {
+  ctx->arena = (Arena){0};
 
   ctx->module = NULL;
   ctx->current_function_index = 0;
@@ -1440,6 +1440,8 @@ void gen_ir_free(IrGenContext *ctx) {
   da_free(ctx->symbol_to_slot);
   da_free(ctx->symbol_to_data);
   da_free(ctx->entry_allocs);
+
+  arena_free(&ctx->arena);
 }
 
 void gen_ir(IrGenContext *ctx, AstProgram *program) {
@@ -1447,7 +1449,7 @@ void gen_ir(IrGenContext *ctx, AstProgram *program) {
     return;
   }
 
-  ctx->module = arena_calloc(&ctx->comp_unit->arena, sizeof(IrModule));
+  ctx->module = arena_calloc(&ctx->arena, sizeof(IrModule));
 
   for (uint32_t i = 0; i < program->decl_count; i++) {
     AstDecl *decl = program->decls[i];

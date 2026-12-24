@@ -110,13 +110,16 @@ bool compile_file(const char *input_path, const char *output_path) {
   }
 
   IrGenContext ir_ctx;
-  gen_ir_init(&ir_ctx, &comp_unit, sema_ctx.next_symbol_id);
+  gen_ir_init(&ir_ctx, sema_ctx.next_symbol_id);
   gen_ir(&ir_ctx, program);
+
+  // The module does not point into the front end, so the AST, symbols and types can go
+  sema_free(&sema_ctx);
+  arena_free(&comp_unit.arena);
 
   bool ok = gen_qbe(output_path, ir_ctx.module);
 
   gen_ir_free(&ir_ctx);
-  sema_free(&sema_ctx);
   comp_unit_free(&comp_unit);
 
   return ok;
