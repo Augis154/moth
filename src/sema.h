@@ -22,8 +22,6 @@ typedef enum {
 } SymbolState;
 
 typedef struct {
-  bool is_param;
-  bool in_memory;
   bool is_placeholder;
 } SymbolLocal;
 

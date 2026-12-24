@@ -186,24 +186,24 @@ static IrLabel new_label(IrGenContext *ctx) {
   return (IrLabel){.id = ctx->next_label++};
 }
 
-// Binds `sym` to the register that holds it, or to the address of its slot when it lives in memory.
-static void bind_symbol_reg(IrGenContext *ctx, Symbol *sym, IrReg reg) {
+// Binds `sym` to the register that holds the address of its stack slot.
+static void bind_symbol_slot(IrGenContext *ctx, Symbol *sym, IrReg slot) {
   assert(sym != NULL && "cannot map NULL symbol");
-  assert(sym->id < da_len(ctx->symbol_to_reg) && "symbol id outside the register table");
-  assert(ctx->symbol_to_reg[sym->id].id == IR_NULL_REG.id && "symbol is already mapped");
+  assert(sym->id < da_len(ctx->symbol_to_slot) && "symbol id outside the slot table");
+  assert(ctx->symbol_to_slot[sym->id].id == IR_NULL_REG.id && "symbol is already mapped");
 
-  ctx->symbol_to_reg[sym->id] = reg;
+  ctx->symbol_to_slot[sym->id] = slot;
 }
 
-// The register `sym` was bound to.
-static IrReg get_symbol_reg(IrGenContext *ctx, Symbol *sym) {
+// The address of the slot of `sym`.
+static IrReg get_symbol_slot(IrGenContext *ctx, Symbol *sym) {
   assert(sym != NULL && "cannot get NULL symbol");
-  assert(sym->id < da_len(ctx->symbol_to_reg) && "symbol id outside the register table");
+  assert(sym->id < da_len(ctx->symbol_to_slot) && "symbol id outside the slot table");
 
-  IrReg reg = ctx->symbol_to_reg[sym->id];
-  assert(reg.id != IR_NULL_REG.id && "symbol was never mapped to a register");
+  IrReg slot = ctx->symbol_to_slot[sym->id];
+  assert(slot.id != IR_NULL_REG.id && "symbol was never mapped to a slot");
 
-  return reg;
+  return slot;
 }
 
 // Low-level emitters
@@ -626,21 +626,6 @@ static IrReg emit_global_addr(IrGenContext *ctx, Symbol *sym) {
   UNREACHABLE("emit_global_addr: the global has no data item");
 }
 
-// A register variable is its register; a scalar in memory is loaded; an aggregate is the address of its slot.
-static IrReg emit_expr_identifier(IrGenContext *ctx, AstExpr *expr) {
-  assert(expr && "emit_expr_identifier: expr is NULL");
-
-  Symbol *sym = expr->expr_identifier.symbol;
-
-  if (sym->kind == SYMBOL_GLOBAL_VAR) {
-    return emit_load(ctx, emit_global_addr(ctx, sym), sym->type);
-  }
-
-  IrReg reg = get_symbol_reg(ctx, sym);
-
-  return sym->local.in_memory ? emit_load(ctx, reg, sym->type) : reg;
-}
-
 // Builds `[a, b, ...]` in a new stack slot, storing each element at its offset, and yields the slot's address.
 static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
   AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
@@ -735,20 +720,14 @@ static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr 
   return emit_elem_addr(ctx, target, index, type_elem(target_type)->size);
 }
 
-// The address of the storage an lvalue denotes: the slot of a variable in memory, the pointer of `p.*`, the element
-// of `xs[i]` or the field of `s.f`.
-static IrReg emit_lvalue_addr(IrGenContext *ctx, AstExpr *expr) {
+// The address of a place: the slot of a variable, the pointer of `p.*`, the element of `xs[i]` or the field of `s.f`.
+// The object of `s.f` need not be assignable, as in `make().f`.
+static IrReg emit_place_addr(IrGenContext *ctx, AstExpr *expr) {
   switch (expr->kind) {
   case AST_EXPR_IDENTIFIER: {
     Symbol *sym = expr->expr_identifier.symbol;
 
-    if (sym->kind == SYMBOL_GLOBAL_VAR) {
-      return emit_global_addr(ctx, sym);
-    }
-
-    assert((sym->local.in_memory || type_is_aggregate(sym->type)) && "a variable in a register has no address");
-
-    return get_symbol_reg(ctx, sym);
+    return sym->kind == SYMBOL_GLOBAL_VAR ? emit_global_addr(ctx, sym) : get_symbol_slot(ctx, sym);
   }
 
   case AST_EXPR_DEREF:
@@ -764,35 +743,15 @@ static IrReg emit_lvalue_addr(IrGenContext *ctx, AstExpr *expr) {
   }
 
   default:
-    UNREACHABLE("emit_lvalue_addr: sema only accepts an lvalue here");
+    UNREACHABLE("emit_place_addr: the expression is not a place");
   }
 }
 
-// `&x` is the address of the lvalue `x`; sema puts every variable whose address is taken in memory.
+// `&x` is the address of the place `x`.
 static IrReg emit_expr_addr_of(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_addr_of: expr is NULL");
 
-  return retype_reg(ctx, emit_lvalue_addr(ctx, expr->expr_addr_of.operand), IR_PTR);
-}
-
-// Loads the value `p.*` points to; a value that is an aggregate is yielded as its address.
-static IrReg emit_expr_deref(IrGenContext *ctx, AstExpr *expr) {
-  assert(expr && "emit_expr_deref: expr is NULL");
-
-  IrReg ptr = emit_expr(ctx, expr->expr_deref.operand);
-
-  return emit_load(ctx, ptr, expr_type(ctx, expr));
-}
-
-// Loads `xs[i]`; an element that is itself an aggregate is yielded as its address.
-static IrReg emit_expr_subscript(IrGenContext *ctx, AstExpr *expr) {
-  assert(expr && "emit_expr_subscript: expr is NULL");
-
-  AstExprSubscript *subscript_expr = &expr->expr_subscript;
-
-  IrReg elem_addr = emit_array_access(ctx, subscript_expr->target, subscript_expr->index);
-
-  return emit_load(ctx, elem_addr, expr_type(ctx, expr));
+  return retype_reg(ctx, emit_place_addr(ctx, expr->expr_addr_of.operand), IR_PTR);
 }
 
 // Emits `xs[start:end]` for an array, a slice or a `[*]T`; a missing start is 0 and a missing end is the length.
@@ -833,18 +792,6 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
   emit_ir_instr(ctx, IR_OP_SUB, .res = len, .arg1 = end, .arg2 = start);
 
   return emit_slice_value(ctx, slice_type, base, len);
-}
-
-// Emits `object.member` by loading the field that sema found; the length of an array is folded into a literal by sema.
-static IrReg emit_expr_member(IrGenContext *ctx, AstExpr *expr) {
-  assert(expr && "emit_expr_member: expr is NULL");
-
-  AstExprMember *member_expr = &expr->expr_member;
-  assert(!type_is_array(expr_type(ctx, member_expr->object)) && "sema folds the members of an array");
-
-  IrReg object = emit_expr(ctx, member_expr->object);
-
-  return emit_field_load(ctx, object, member_expr->offset, expr_type(ctx, expr));
 }
 
 // Emits a call with its argument registers; the result register has the callee's return type.
@@ -1028,24 +975,8 @@ static IrReg emit_expr_cast(IrGenContext *ctx, AstExpr *expr) {
   return emit_cast_if_needed(ctx, operand, expr_type(ctx, operand_expr), expr_type(ctx, expr));
 }
 
-// The new value of a compound assignment target that holds `current`.
-static IrReg emit_compound_value(IrGenContext *ctx, AstExpr *expr, IrReg current, IrReg value) {
-  AstExprAssign *assign_expr = &expr->expr_assign;
-
-  Type *target_type = expr_type(ctx, assign_expr->target);
-  if (type_is_raw_pointer(target_type)) {
-    value = emit_scaled_offset(ctx, value, target_type->pointer.base_type->size);
-  }
-
-  IrReg result = new_reg_for(ctx, target_type);
-
-  emit_ir_instr(ctx, get_binary_ir_op(assign_expr->compound_op), .res = result, .arg1 = current, .arg2 = value);
-
-  return result;
-}
-
-// Copies the value into a variable that lives in a register, or stores it through the address of any other target;
-// yields the stored value. A compound assignment combines it with the current value first.
+// Stores the value through the address of the target and yields it. A compound assignment combines it with the
+// current value first.
 static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_assign: expr is NULL");
 
@@ -1054,26 +985,20 @@ static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   AstExpr *target_expr = assign_expr->target;
   AstExpr *value_expr = assign_expr->value;
 
-  if (target_expr->kind == AST_EXPR_IDENTIFIER) {
-    Symbol *sym = target_expr->expr_identifier.symbol;
-
-    if (sym->kind == SYMBOL_LOCAL_VAR && !sym->local.in_memory && !type_is_aggregate(sym->type)) {
-      IrReg target = get_symbol_reg(ctx, sym);
-      IrReg value = emit_expr(ctx, value_expr);
-      if (assign_expr->is_compound) value = emit_compound_value(ctx, expr, target, value);
-
-      emit_ir_instr(ctx, IR_OP_COPY, .res = target, .arg1 = value);
-      return value;
-    }
-  }
-
-  IrReg target_addr = emit_lvalue_addr(ctx, target_expr);
+  IrReg target_addr = emit_place_addr(ctx, target_expr);
   IrReg value = emit_expr(ctx, value_expr);
 
   Type *target_type = expr_type(ctx, target_expr);
   if (assign_expr->is_compound) {
     IrReg current = emit_load(ctx, target_addr, target_type);
-    value = emit_compound_value(ctx, expr, current, value);
+
+    if (type_is_raw_pointer(target_type)) {
+      value = emit_scaled_offset(ctx, value, target_type->pointer.base_type->size);
+    }
+
+    IrReg result = new_reg_for(ctx, target_type);
+    emit_ir_instr(ctx, get_binary_ir_op(assign_expr->compound_op), .res = result, .arg1 = current, .arg2 = value);
+    value = result;
   }
 
   emit_store(ctx, value, target_addr, target_type);
@@ -1090,8 +1015,12 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
   case AST_EXPR_LITERAL:
     return emit_expr_literal(ctx, expr);
 
+  // A place is read through its address; an aggregate is yielded as that address
   case AST_EXPR_IDENTIFIER:
-    return emit_expr_identifier(ctx, expr);
+  case AST_EXPR_DEREF:
+  case AST_EXPR_SUBSCRIPT:
+  case AST_EXPR_MEMBER:
+    return emit_load(ctx, emit_place_addr(ctx, expr), expr_type(ctx, expr));
 
   case AST_EXPR_ARRAY_LITERAL:
     return emit_expr_array_literal(ctx, expr);
@@ -1102,17 +1031,8 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
   case AST_EXPR_ADDR_OF:
     return emit_expr_addr_of(ctx, expr);
 
-  case AST_EXPR_DEREF:
-    return emit_expr_deref(ctx, expr);
-
-  case AST_EXPR_SUBSCRIPT:
-    return emit_expr_subscript(ctx, expr);
-
   case AST_EXPR_SLICE:
     return emit_expr_slice(ctx, expr);
-
-  case AST_EXPR_MEMBER:
-    return emit_expr_member(ctx, expr);
 
   case AST_EXPR_CALL:
     return emit_expr_call(ctx, expr);
@@ -1160,16 +1080,16 @@ static void emit_stmt_expression(IrGenContext *ctx, AstStmt *stmt) {
   emit_expr(ctx, stmt->stmt_expression.expression);
 }
 
-// Declares a variable in a register or a memory slot; it is zeroed unless the initializer is `undef`.
+// Declares a variable in a stack slot; it is zeroed unless the initializer is `undef`.
 static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
   assert(stmt && "emit_stmt_local_var: stmt is NULL");
 
   AstStmtLocalVar *local_var_stmt = &stmt->stmt_local_var;
 
   Symbol *sym = local_var_stmt->symbol;
-  IrReg reg = sym->local.in_memory ? queue_entry_alloc(ctx, sym->type) : new_reg_for(ctx, sym->type);
+  IrReg slot = queue_entry_alloc(ctx, sym->type);
 
-  bind_symbol_reg(ctx, sym, reg);
+  bind_symbol_slot(ctx, sym, slot);
 
   if (local_var_stmt->is_undef) {
     return;
@@ -1179,7 +1099,7 @@ static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
 
   if (init.id == IR_NULL_REG.id) {
     if (type_is_aggregate(sym->type)) {
-      emit_zero(ctx, reg, sym->type);
+      emit_zero(ctx, slot, sym->type);
       return;
     }
 
@@ -1192,13 +1112,7 @@ static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
     }
   }
 
-  if (sym->local.in_memory) {
-    emit_store(ctx, init, reg, sym->type);
-
-    return;
-  }
-
-  emit_ir_instr(ctx, IR_OP_COPY, .res = reg, .arg1 = init);
+  emit_store(ctx, init, slot, sym->type);
 }
 
 static void emit_stmt_return(IrGenContext *ctx, AstStmt *stmt) {
@@ -1427,7 +1341,7 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
   da_append(ctx->module->data, data);
 }
 
-// Emits a function: parameters become registers (or slots), then the body, then the entry-block allocations.
+// Emits a function: parameters are stored in their slots, then the body, then the entry-block allocations.
 static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
   assert(decl && "emit_decl_function: decl is NULL");
 
@@ -1466,15 +1380,11 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
     for (uint32_t i = 0; i < param_count; i++) {
       Symbol *sym = func_decl->params[i].symbol;
       IrReg param = new_reg_for(ctx, sym->type);
-      IrReg slot = param;
-
-      if (sym->local.in_memory) {
-        slot = queue_entry_alloc(ctx, sym->type);
-        emit_store(ctx, param, slot, sym->type);
-      }
+      IrReg slot = queue_entry_alloc(ctx, sym->type);
+      emit_store(ctx, param, slot, sym->type);
 
       func->params[i] = param;
-      bind_symbol_reg(ctx, sym, slot);
+      bind_symbol_slot(ctx, sym, slot);
     }
   }
 
@@ -1526,10 +1436,10 @@ void gen_ir_init(IrGenContext *ctx, CompilationUnit *comp_unit, SemaContext *sem
   ctx->block_terminated = false;
 
   ctx->entry_allocs = NULL;
-  ctx->symbol_to_reg = NULL;
-  da_set_len(ctx->symbol_to_reg, ctx->sema_ctx->next_symbol_id);
-  for (size_t i = 0; i < da_len(ctx->symbol_to_reg); i++) {
-    ctx->symbol_to_reg[i] = IR_NULL_REG;
+  ctx->symbol_to_slot = NULL;
+  da_set_len(ctx->symbol_to_slot, ctx->sema_ctx->next_symbol_id);
+  for (size_t i = 0; i < da_len(ctx->symbol_to_slot); i++) {
+    ctx->symbol_to_slot[i] = IR_NULL_REG;
   }
 }
 
@@ -1551,7 +1461,7 @@ void gen_ir_free(IrGenContext *ctx) {
   da_free(ctx->module->data);
   da_free(ctx->module->aggregates);
   da_free(ctx->module->functions);
-  da_free(ctx->symbol_to_reg);
+  da_free(ctx->symbol_to_slot);
   da_free(ctx->entry_allocs);
 }
 

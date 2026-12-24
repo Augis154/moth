@@ -60,10 +60,6 @@ static Symbol *symbol_new(SemaContext *ctx, const char *name, SymbolKind kind, T
     .type = type,
   };
 
-  if (kind == SYMBOL_LOCAL_VAR && type_is_aggregate(type)) {
-    sym->local.in_memory = true;
-  }
-
   return sym;
 }
 
@@ -179,7 +175,7 @@ static Symbol *sema_declare_local(SemaContext *ctx, const char *name, Type *type
   if (existing_sym && existing_sym->kind == SYMBOL_LOCAL_VAR && existing_sym->local.is_placeholder) {
     existing_sym->type = type;
     existing_sym->loc = loc;
-    existing_sym->local = (SymbolLocal){.in_memory = type_is_aggregate(type)};
+    existing_sym->local = (SymbolLocal){0};
     return existing_sym;
   }
 
@@ -987,11 +983,6 @@ static Type *sema_expr_addr_of(SemaContext *ctx, AstExpr *expr) {
 
   if (operand_type == type_error) {
     return type_error;
-  }
-
-  if (operand->kind == AST_EXPR_IDENTIFIER) {
-    Symbol *sym = operand->expr_identifier.symbol;
-    if (sym->kind == SYMBOL_LOCAL_VAR) sym->local.in_memory = true;
   }
 
   return type_pointer_to(ctx->comp_unit, operand_type);
@@ -2771,7 +2762,6 @@ static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
     Symbol *sym = sema_declare_local(ctx, param->name, param_type, param->loc);
     if (!sym) continue;
 
-    sym->local.is_param = true;
     param->symbol = sym;
   }
 

@@ -23,7 +23,7 @@ typedef struct {
 
   uint32_t next_label;
 
-  IrReg *symbol_to_reg;
+  IrReg *symbol_to_slot;
   IrInstr *entry_allocs;
 
   LoopLabels *current_loop;
