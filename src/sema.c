@@ -2652,6 +2652,32 @@ static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
 
 // Check: function bodies
 
+// Whether `stmt` always returns or loops forever; a block is judged by its last statement.
+static bool stmt_is_terminating(const AstStmt *stmt) {
+  switch (stmt->kind) {
+  case AST_STMT_RETURN:
+    return true;
+
+  case AST_STMT_BLOCK: {
+    const AstStmtBlock *block_stmt = &stmt->stmt_block;
+    if (block_stmt->stmt_count == 0) return false;
+
+    const AstStmt *last_stmt = block_stmt->stmts[block_stmt->stmt_count - 1];
+    return stmt_is_terminating(last_stmt);
+  }
+
+  case AST_STMT_IF: {
+    const AstStmtIf *if_stmt = &stmt->stmt_if;
+    if (!if_stmt->else_branch) return false;
+
+    return stmt_is_terminating(if_stmt->then_branch) && stmt_is_terminating(if_stmt->else_branch);
+  }
+
+  default:
+    return false;
+  }
+}
+
 // Declares the parameters in a new scope and analyses the function body.
 static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
   AstDeclFunction *func_decl = &decl->decl_function;
@@ -2681,6 +2707,17 @@ static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
 
   // The body shares the scope of the parameters, so a local cannot repeat the name of a parameter
   sema_block_stmts(ctx, func_decl->body);
+
+  if (!stmt_is_terminating(func_decl->body)) {
+    Type *return_type = func_type->function.return_type;
+    if (!type_is_void(return_type)) {
+      sema_error(ctx,
+                 func_decl->body->loc,
+                 "Function '%s' with non-void return type '%s' does not return a value on all paths",
+                 func_decl->name,
+                 type_display_name(return_type));
+    }
+  }
 
   scope_exit(ctx, outer_start);
   ctx->current_function = prev_func_decl;
