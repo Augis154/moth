@@ -562,11 +562,9 @@ static IrDataId get_string_data_id(IrGenContext *ctx, const char *data, uint32_t
 }
 
 // Yields a slice of the string's data and its length, which does not count the terminating zero byte.
-static IrReg emit_expr_literal_string(IrGenContext *ctx, AstExpr *expr) {
-  AstExprLiteral *literal_expr = &expr->expr_literal;
-
-  const char *data = literal_expr->string_value.data;
-  uint32_t length = literal_expr->string_value.length;
+static IrReg emit_constant_string(IrGenContext *ctx, const AstExprLiteral *constant, Type *type) {
+  const char *data = constant->string_value.data;
+  uint32_t length = constant->string_value.length;
 
   IrDataId data_id = get_string_data_id(ctx, data, length);
 
@@ -575,7 +573,7 @@ static IrReg emit_expr_literal_string(IrGenContext *ctx, AstExpr *expr) {
 
   IrReg len = emit_int_const(ctx, length, IR_I64);
 
-  return emit_slice_value(ctx, expr->type, ptr, len);
+  return emit_slice_value(ctx, type, ptr, len);
 }
 
 // The value of an integer, character, bool or null literal.
@@ -614,23 +612,18 @@ static double literal_float_value(const AstExprLiteral *literal_expr) {
   return (double)literal_int_value(literal_expr);
 }
 
-// Emits a literal: a number, character or bool is a constant in a register; a string is a slice of data.
-static IrReg emit_expr_literal(IrGenContext *ctx, AstExpr *expr) {
-  assert(expr && "emit_expr_literal: expr is NULL");
-
-  AstExprLiteral *literal_expr = &expr->expr_literal;
-
-  if (literal_expr->kind == AST_LITERAL_STRING) {
-    return emit_expr_literal_string(ctx, expr);
+// Emits a constant value of `type`: a number, character or bool in a register; a string is a slice of data.
+static IrReg emit_constant(IrGenContext *ctx, const AstExprLiteral *constant, Type *type) {
+  if (constant->kind == AST_LITERAL_STRING) {
+    return emit_constant_string(ctx, constant, type);
   }
 
-  Type *type = expr->type;
   IrReg result = new_reg_for(ctx, type);
 
   if (ir_type_is_float(get_ir_type(ctx, type))) {
-    emit_ir_instr(ctx, IR_OP_LOAD_FLOAT, .res = result, .float_lit = literal_float_value(literal_expr));
+    emit_ir_instr(ctx, IR_OP_LOAD_FLOAT, .res = result, .float_lit = literal_float_value(constant));
   } else {
-    emit_ir_instr(ctx, IR_OP_LOAD_INT, .res = result, .int_lit = literal_int_value(literal_expr));
+    emit_ir_instr(ctx, IR_OP_LOAD_INT, .res = result, .int_lit = literal_int_value(constant));
   }
 
   return result;
@@ -790,6 +783,21 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
   emit_ir_instr(ctx, IR_OP_SUB, .res = len, .arg1 = end, .arg2 = start);
 
   return emit_slice_value(ctx, slice_type, base, len);
+}
+
+// Reads `object.member`. The length of an array is not stored, so its object is only evaluated for its side effects.
+static IrReg emit_expr_member(IrGenContext *ctx, AstExpr *expr) {
+  AstExpr *object_expr = expr->expr_member.object;
+
+  Type *object_type = object_expr->type;
+  if (type_is_pointer(object_type)) object_type = object_type->pointer.base_type;
+
+  if (type_is_array(object_type)) {
+    emit_expr(ctx, object_expr);
+    return emit_int_const(ctx, object_type->array.length, IR_I64);
+  }
+
+  return emit_load(ctx, emit_place_addr(ctx, expr), expr->type);
 }
 
 // Emits a call with its argument registers; the result register has the callee's return type.
@@ -988,15 +996,18 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
     return IR_NULL_REG;
   }
 
+  if (expr->constant) {
+    return emit_constant(ctx, expr->constant, expr->type);
+  }
+
   switch (expr->kind) {
   case AST_EXPR_LITERAL:
-    return emit_expr_literal(ctx, expr);
+    UNREACHABLE("emit_expr: sema gives every literal a constant value");
 
   // A place is read through its address; an aggregate is yielded as that address
   case AST_EXPR_IDENTIFIER:
   case AST_EXPR_DEREF:
   case AST_EXPR_SUBSCRIPT:
-  case AST_EXPR_MEMBER:
     return emit_load(ctx, emit_place_addr(ctx, expr), expr->type);
 
   case AST_EXPR_ARRAY_LITERAL:
@@ -1010,6 +1021,9 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
 
   case AST_EXPR_SLICE:
     return emit_expr_slice(ctx, expr);
+
+  case AST_EXPR_MEMBER:
+    return emit_expr_member(ctx, expr);
 
   case AST_EXPR_CALL:
     return emit_expr_call(ctx, expr);
@@ -1065,7 +1079,7 @@ static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
 
   Symbol *sym = local_var_stmt->symbol;
 
-  if (sym->value != NULL) return;
+  if (sym->constant != NULL) return;
 
   IrReg slot = queue_entry_alloc(ctx, sym->type);
   bind_symbol_slot(ctx, sym, slot);
@@ -1226,8 +1240,34 @@ static void add_reloc(IrData *data, uint32_t offset, IrDataId target) {
   da_insert(data->relocs, index, reloc);
 }
 
+// Writes a single constant value of `type` at `offset` of `data`.
+static void write_constant_value(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type,
+                                 const AstExprLiteral *constant) {
+  uint8_t *bytes = (uint8_t *)data->bytes + offset;
+
+  if (constant->kind == AST_LITERAL_STRING) {
+    uint32_t length = constant->string_value.length;
+    int64_t len = length;
+    IrDataId target = get_string_data_id(ctx, constant->string_value.data, length);
+    add_reloc(data, offset + SLICE_PTR_FIELD(type).offset, target);
+    memcpy(bytes + SLICE_LEN_FIELD(type).offset, &len, sizeof(len));
+  } else if (type_is_float(type)) {
+    double value = literal_float_value(constant);
+    float narrow = (float)value;
+    memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
+  } else {
+    int64_t value = literal_int_value(constant);
+    memcpy(bytes, &value, type->size); // Little-endian, so the low bytes come first
+  }
+}
+
 // Writes a constant initializer of `type` at `offset` of `data`, whose bytes are zeroed.
 static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type, const AstExpr *expr) {
+  if (expr->constant) {
+    write_constant_value(ctx, data, offset, type, expr->constant);
+    return;
+  }
+
   if (expr->kind == AST_EXPR_CAST) {
     write_constant(ctx, data, offset, type, expr->expr_cast.operand);
     return;
@@ -1261,23 +1301,7 @@ static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Typ
     return;
   }
 
-  const AstExprLiteral *literal_expr = &expr->expr_literal;
-  uint8_t *bytes = (uint8_t *)data->bytes + offset;
-
-  if (literal_expr->kind == AST_LITERAL_STRING) {
-    uint32_t length = literal_expr->string_value.length;
-    int64_t len = length;
-    IrDataId target = get_string_data_id(ctx, literal_expr->string_value.data, length);
-    add_reloc(data, offset + SLICE_PTR_FIELD(type).offset, target);
-    memcpy(bytes + SLICE_LEN_FIELD(type).offset, &len, sizeof(len));
-  } else if (type_is_float(type)) {
-    double value = literal_float_value(literal_expr);
-    float narrow = (float)value;
-    memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
-  } else {
-    int64_t value = literal_int_value(literal_expr);
-    memcpy(bytes, &value, type->size); // Little-endian, so the low bytes come first
-  }
+  UNREACHABLE("write_constant: sema allows only constant initializers");
 }
 
 // Adds the data item of a global; an extern one only names a symbol defined elsewhere.
@@ -1286,7 +1310,7 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
 
   AstDeclGlobalVar *global_var_decl = &decl->decl_global_var;
 
-  if (global_var_decl->symbol->value != NULL) {
+  if (global_var_decl->symbol->constant != NULL) {
     return;
   }
 

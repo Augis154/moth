@@ -217,7 +217,8 @@ typedef struct {
 struct AstExpr_ {
   AstExprKind kind;
   SourceLoc loc;
-  Type *type; // Filled in by sema
+  Type *type;               // Filled in by sema
+  AstExprLiteral *constant; // Filled in by sema: the value if it is known at compile time, otherwise NULL
 
   union {
     AstExprLiteral expr_literal;

@@ -36,7 +36,7 @@ struct Symbol_ {
   const char *name;
   Type *type;
   bool is_const;
-  AstExpr *value;
+  AstExprLiteral *constant; // The value that replaces the uses of a scalar constant, or NULL
 
   SymbolState resolve_state;
 

@@ -240,7 +240,7 @@ static bool is_lvalue(const AstExpr *expr) {
     bool through_ptr = type_is_pointer(object_type);
     if (through_ptr) object_type = object_type->pointer.base_type;
 
-    if (type_is_slice(object_type)) return false;
+    if (type_is_slice(object_type) || type_is_array(object_type)) return false;
     return through_ptr || is_lvalue(expr->expr_member.object);
   }
 
@@ -252,6 +252,61 @@ static bool is_lvalue(const AstExpr *expr) {
 // Whether `expr` is an array or a struct literal: a fresh value that is never a place.
 static bool is_composite_literal(const AstExpr *expr) {
   return expr->kind == AST_EXPR_ARRAY_LITERAL || expr->kind == AST_EXPR_STRUCT_LITERAL;
+}
+
+// Whether `expr` contains a call or an assignment. Traps, such as a division by zero, do not count.
+static bool expr_has_side_effects(const AstExpr *expr) {
+  if (!expr || expr->constant) return false;
+
+  switch (expr->kind) {
+  case AST_EXPR_LITERAL:
+  case AST_EXPR_IDENTIFIER:
+  case AST_EXPR_INVALID:
+    return false;
+
+  case AST_EXPR_ARRAY_LITERAL: {
+    const AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
+    if (array_literal_expr->is_repeat) return expr_has_side_effects(array_literal_expr->repeat.value);
+
+    for (uint32_t i = 0; i < array_literal_expr->list.element_count; i++) {
+      if (expr_has_side_effects(array_literal_expr->list.elements[i].value)) return true;
+    }
+    return false;
+  }
+
+  case AST_EXPR_STRUCT_LITERAL:
+    for (uint32_t i = 0; i < expr->expr_struct_literal.field_count; i++) {
+      if (expr_has_side_effects(expr->expr_struct_literal.fields[i].value)) return true;
+    }
+    return false;
+
+  case AST_EXPR_ADDR_OF:
+    return expr_has_side_effects(expr->expr_addr_of.operand);
+  case AST_EXPR_DEREF:
+    return expr_has_side_effects(expr->expr_deref.operand);
+  case AST_EXPR_SUBSCRIPT:
+    return expr_has_side_effects(expr->expr_subscript.target) || expr_has_side_effects(expr->expr_subscript.index);
+  case AST_EXPR_SLICE:
+    return expr_has_side_effects(expr->expr_slice.target) || expr_has_side_effects(expr->expr_slice.start) ||
+           expr_has_side_effects(expr->expr_slice.end);
+  case AST_EXPR_MEMBER:
+    return expr_has_side_effects(expr->expr_member.object);
+
+  case AST_EXPR_UNARY:
+    return expr_has_side_effects(expr->expr_unary.operand);
+  case AST_EXPR_BINARY:
+    return expr_has_side_effects(expr->expr_binary.left) || expr_has_side_effects(expr->expr_binary.right);
+  case AST_EXPR_LOGICAL:
+    return expr_has_side_effects(expr->expr_logical.left) || expr_has_side_effects(expr->expr_logical.right);
+  case AST_EXPR_CAST:
+    return expr_has_side_effects(expr->expr_cast.operand);
+
+  case AST_EXPR_CALL:
+  case AST_EXPR_ASSIGN:
+    return true;
+  }
+
+  UNREACHABLE("expr_has_side_effects: unhandled expression kind");
 }
 
 // Names the kind of expression for diagnostics, e.g. "a literal".
@@ -298,24 +353,36 @@ static const char *describe_expr(const AstExpr *expr) {
   UNREACHABLE("describe_expr: unhandled expression kind");
 }
 
-// Constant folding
-
-// Whether `expr` is an integer or character literal; its sign and magnitude are stored in `negative` and `magnitude`.
-static bool sema_int_literal_parts(const AstExpr *expr, bool *negative, uint64_t *magnitude) {
-  if (expr->kind != AST_EXPR_LITERAL) {
-    return false;
+// Names the kind of symbol for diagnostics, e.g. "a type".
+static const char *describe_symbol(const Symbol *sym) {
+  switch (sym->kind) {
+  case SYMBOL_LOCAL_VAR:
+  case SYMBOL_GLOBAL_VAR:
+    return sym->is_const ? "a constant" : "a variable";
+  case SYMBOL_FUNCTION:
+    return "a function";
+  case SYMBOL_TYPE:
+    return "a type";
   }
 
-  const AstExprLiteral *literal_expr = &expr->expr_literal;
+  UNREACHABLE("describe_symbol: unhandled symbol kind");
+}
 
-  switch (literal_expr->kind) {
+// Constant folding
+
+// Whether `expr` has a constant integer value; its sign and magnitude are stored in `negative` and `magnitude`.
+static bool sema_int_literal_parts(const AstExpr *expr, bool *negative, uint64_t *magnitude) {
+  const AstExprLiteral *constant = expr->constant;
+  if (!constant) return false;
+
+  switch (constant->kind) {
   case AST_LITERAL_INT:
-    *negative = literal_expr->int_value.negative;
-    *magnitude = literal_expr->int_value.magnitude;
+    *negative = constant->int_value.negative;
+    *magnitude = constant->int_value.magnitude;
     return true;
   case AST_LITERAL_CHAR:
     *negative = false;
-    *magnitude = literal_expr->code_point;
+    *magnitude = constant->code_point;
     return true;
 
   case AST_LITERAL_FLOAT:
@@ -330,7 +397,7 @@ static bool sema_int_literal_parts(const AstExpr *expr, bool *negative, uint64_t
   UNREACHABLE("sema_int_literal_parts: unhandled literal kind");
 }
 
-// Whether `expr` is an integer or character literal that fits an int64; its value is stored in `value`.
+// Whether `expr` has a constant integer value that fits an int64; it is stored in `value`.
 static bool sema_int_literal(const AstExpr *expr, int64_t *value) {
   bool negative;
   uint64_t magnitude;
@@ -350,15 +417,15 @@ static AstExprLiteral sema_make_int_literal(int64_t value) {
   return (AstExprLiteral){.kind = AST_LITERAL_INT, .int_value = {.magnitude = magnitude, .negative = negative}};
 }
 
-// Whether `expr` is a numeric literal that can be read as a float; an f32 is rounded as at run time.
+// Whether `expr` has a constant value that can be read as a float; an f32 is rounded as at run time.
 static bool sema_float_literal(const AstExpr *expr, double *value) {
   bool negative;
   uint64_t magnitude;
 
-  if (expr->kind != AST_EXPR_LITERAL) return false;
+  if (!expr->constant) return false;
 
-  if (expr->expr_literal.kind == AST_LITERAL_FLOAT) {
-    *value = expr->expr_literal.float_value;
+  if (expr->constant->kind == AST_LITERAL_FLOAT) {
+    *value = expr->constant->float_value;
   } else if (sema_int_literal_parts(expr, &negative, &magnitude)) {
     *value = negative ? -(double)magnitude : (double)magnitude;
   } else {
@@ -378,11 +445,12 @@ static bool sema_make_float_literal(const Type *type, double value, AstExprLiter
   return true;
 }
 
-// Whether `expr` is a bool, integer or character literal, the operands integer folding works on.
+// Whether `expr` has a constant bool or integer value, the operands integer folding works on.
 static bool sema_scalar_literal(const AstExpr *expr, int64_t *value) {
-  if (expr->kind == AST_EXPR_LITERAL &&
-      (expr->expr_literal.kind == AST_LITERAL_TRUE || expr->expr_literal.kind == AST_LITERAL_FALSE)) {
-    *value = expr->expr_literal.kind == AST_LITERAL_TRUE;
+  const AstExprLiteral *constant = expr->constant;
+
+  if (constant && (constant->kind == AST_LITERAL_TRUE || constant->kind == AST_LITERAL_FALSE)) {
+    *value = constant->kind == AST_LITERAL_TRUE;
     return true;
   }
 
@@ -586,8 +654,14 @@ static bool sema_fold_expr_cast(const AstExpr *expr, AstExprLiteral *literal) {
   return true;
 }
 
-// Replaces an expression on literal operands by the literal of its value, if the value fits its type.
-static void sema_fold_constant(AstExpr *expr) {
+// Records the value of `expr`, whose node stays as it was written.
+static void sema_set_constant(SemaContext *ctx, AstExpr *expr, AstExprLiteral value) {
+  expr->constant = arena_alloc(&ctx->comp_unit->arena, sizeof(AstExprLiteral));
+  *expr->constant = value;
+}
+
+// Works out the value of an operator on constant operands, if the value fits its type.
+static void sema_fold_constant(SemaContext *ctx, AstExpr *expr) {
   AstExprLiteral literal;
   bool folded;
 
@@ -615,14 +689,52 @@ static void sema_fold_constant(AstExpr *expr) {
     return;
   }
 
-  expr->kind = AST_EXPR_LITERAL;
-  expr->expr_literal = literal;
+  sema_set_constant(ctx, expr, literal);
 }
 
 // Implicit conversions
 
-// Gives an untyped expression (and the untyped operands it is built from) a concrete type. An integer literal must fit
-// the integer type it takes.
+// Whether `expr` is an operator on int64 constants that was left unfolded because its result overflows an int64.
+static bool sema_is_overflowed_constant(const AstExpr *expr) {
+  const AstExprBinary *binary_expr = &expr->expr_binary;
+  int64_t left, right;
+
+  // Folding also skips some shifts that do not overflow
+  if (binary_expr->op == BINOP_SHL || binary_expr->op == BINOP_SHR) return false;
+
+  return sema_int_literal(binary_expr->left, &left) && sema_int_literal(binary_expr->right, &right);
+}
+
+// Reports a constant integer that does not fit `target`, the type it takes.
+static void sema_check_constant_fits(SemaContext *ctx, const AstExpr *expr, Type *target) {
+  bool negative;
+  uint64_t magnitude;
+
+  if (!type_is_integer(target) || type_is_internal(target)) return;
+  if (!sema_int_literal_parts(expr, &negative, &magnitude) || type_int_fits(target, negative, magnitude)) return;
+
+  if (expr->constant->kind != AST_LITERAL_CHAR) {
+    sema_error(ctx,
+               expr->loc,
+               "Value %s%lu does not fit in '%s'",
+               negative ? "-" : "",
+               (unsigned long)magnitude,
+               type_display_name(target));
+  } else if (magnitude >= 32 && magnitude < 127) {
+    sema_error(ctx,
+               expr->loc,
+               "Character '%c' (%lu) does not fit in '%s'",
+               (char)magnitude,
+               (unsigned long)magnitude,
+               type_display_name(target));
+  } else {
+    sema_error(
+      ctx, expr->loc, "Character U+%04lX does not fit in '%s'", (unsigned long)magnitude, type_display_name(target));
+  }
+}
+
+// Gives an untyped expression a concrete type, which its value must fit. Without a constant value, the untyped operands
+// it is built from take the type too.
 static void sema_concretize(SemaContext *ctx, AstExpr *expr, Type *target) {
   if (!type_is_untyped(expr->type)) {
     return;
@@ -630,42 +742,22 @@ static void sema_concretize(SemaContext *ctx, AstExpr *expr, Type *target) {
 
   expr->type = target;
 
-  switch (expr->kind) {
-  case AST_EXPR_LITERAL: {
-    bool negative;
-    uint64_t magnitude;
-    if (type_is_integer(target) && !type_is_internal(target) && sema_int_literal_parts(expr, &negative, &magnitude) &&
-        !type_int_fits(target, negative, magnitude)) {
-      if (expr->expr_literal.kind != AST_LITERAL_CHAR) {
-        sema_error(ctx,
-                   expr->loc,
-                   "Value %s%lu does not fit in '%s'",
-                   negative ? "-" : "",
-                   (unsigned long)magnitude,
-                   type_display_name(target));
-      } else if (magnitude >= 32 && magnitude < 127) {
-        sema_error(ctx,
-                   expr->loc,
-                   "Character '%c' (%lu) does not fit in '%s'",
-                   (char)magnitude,
-                   (unsigned long)magnitude,
-                   type_display_name(target));
-      } else {
-        sema_error(ctx,
-                   expr->loc,
-                   "Character U+%04lX does not fit in '%s'",
-                   (unsigned long)magnitude,
-                   type_display_name(target));
-      }
-    }
-    break;
+  if (expr->constant) {
+    sema_check_constant_fits(ctx, expr, target);
+    return;
   }
 
+  switch (expr->kind) {
   case AST_EXPR_UNARY:
     sema_concretize(ctx, expr->expr_unary.operand, target);
     break;
 
   case AST_EXPR_BINARY:
+    if (target == type_i64 && sema_is_overflowed_constant(expr)) {
+      sema_error(ctx, expr->loc, "Constant expression overflows '%s'", type_display_name(target));
+      break;
+    }
+
     sema_concretize(ctx, expr->expr_binary.left, target);
     sema_concretize(ctx, expr->expr_binary.right, target);
     break;
@@ -695,7 +787,7 @@ static void sema_coerce(SemaContext *ctx, AstExpr **slot, Type *to_type) {
     cast->expr_cast.implicit = true;
     cast->type = to_type;
 
-    sema_fold_constant(cast);
+    sema_fold_constant(ctx, cast);
     *slot = cast;
   }
 }
@@ -729,8 +821,10 @@ static Type *sema_array_of(SemaContext *ctx, SourceLoc loc, Type *elem_type, uin
 
 static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym);
 
-// Types a literal
+// Types a literal, which is its own constant value.
 static Type *sema_expr_literal(SemaContext *ctx, AstExpr *expr) {
+  expr->constant = &expr->expr_literal;
+
   switch (expr->expr_literal.kind) {
   case AST_LITERAL_INT:
     return type_untyped_int;
@@ -782,18 +876,14 @@ static Type *sema_expr_identifier(SemaContext *ctx, AstExpr *expr) {
     return type_error;
   }
 
-  if (sym->value) {
-    expr->kind = AST_EXPR_LITERAL;
-    expr->expr_literal = sym->value->expr_literal;
-    return sym->type;
-  }
-
-  if (sym->kind == SYMBOL_GLOBAL_VAR && !ctx->current_function) {
+  if (sym->kind == SYMBOL_GLOBAL_VAR && !sym->constant && !ctx->current_function) {
     sema_error(ctx, expr->loc, "Global %s '%s' cannot be used in a constant", variable_noun(sym->is_const), sym->name);
     return type_error;
   }
 
   identifier_expr->symbol = sym;
+  expr->constant = sym->constant;
+
   return sym->type;
 }
 
@@ -812,7 +902,7 @@ static int64_t sema_array_literal_length(SemaContext *ctx, AstExpr *expr, bool r
     if (!length_expr->type) sema_expr(ctx, length_expr);
     if (length_expr->type == type_error) return -1;
 
-    if (length_expr->kind != AST_EXPR_LITERAL || length_expr->expr_literal.kind != AST_LITERAL_INT) {
+    if (!length_expr->constant || length_expr->constant->kind != AST_LITERAL_INT) {
       sema_literal_error(ctx, report, length_expr->loc, "Array repeat length must be an integer literal");
       return -1;
     }
@@ -838,7 +928,7 @@ static int64_t sema_array_literal_length(SemaContext *ctx, AstExpr *expr, bool r
       if (!index_expr->type) sema_expr(ctx, index_expr);
       if (index_expr->type == type_error) return -1;
 
-      if (index_expr->kind != AST_EXPR_LITERAL || index_expr->expr_literal.kind != AST_LITERAL_INT) {
+      if (!index_expr->constant || index_expr->constant->kind != AST_LITERAL_INT) {
         sema_literal_error(ctx, report, index_expr->loc, "Array index must be an integer literal");
         return -1;
       }
@@ -1149,15 +1239,6 @@ static Type *sema_expr_addr_of(SemaContext *ctx, AstExpr *expr) {
     return type_error;
   }
 
-  if (operand->kind == AST_EXPR_IDENTIFIER) {
-    Symbol *sym = scope_lookup(ctx, operand->expr_identifier.name);
-
-    if (sym && sym->value) {
-      sema_error(ctx, expr->loc, "Cannot take the address of constant '%s'", operand->expr_identifier.name);
-      return type_error;
-    }
-  }
-
   sema_expr(ctx, operand);
 
   return sema_type_addr_of(ctx, expr);
@@ -1347,7 +1428,7 @@ static Symbol *sema_find_method(SemaContext *ctx, SourceLoc loc, Type *owner_typ
   return method_sym;
 }
 
-// Types `object.member`. The length of an array is a constant, so `xs.len` becomes an integer literal.
+// Types `object.member`. The length of an array is a constant, unless its object has side effects to keep.
 static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   AstExprMember *member_expr = &expr->expr_member;
 
@@ -1373,10 +1454,9 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   }
 
   if (type_is_array(object_type) && strcmp(member_expr->member, "len") == 0) {
-    int64_t length = object_type->array.length;
-
-    expr->kind = AST_EXPR_LITERAL;
-    expr->expr_literal = sema_make_int_literal(length);
+    if (!expr_has_side_effects(member_expr->object)) {
+      sema_set_constant(ctx, expr, sema_make_int_literal(object_type->array.length));
+    }
 
     return type_i64;
   }
@@ -1479,13 +1559,15 @@ static Symbol *sema_call_function(SemaContext *ctx, AstExpr *expr) {
   if (func_sym->kind == SYMBOL_LOCAL_VAR && func_sym->type == type_error) return NULL;
 
   if (func_sym->kind != SYMBOL_FUNCTION) {
-    const char *what = func_sym->kind == SYMBOL_TYPE ? "a type" : func_sym->is_const ? "a constant" : "a variable";
-
     if (func_sym->loc.line == 0) {
       sema_error(ctx, expr->loc, "'%s' is a builtin type, not a function", callee_name);
     } else {
-      sema_error(
-        ctx, expr->loc, "'%s' is %s (declared at line %u), not a function", callee_name, what, func_sym->loc.line);
+      sema_error(ctx,
+                 expr->loc,
+                 "'%s' is %s (declared at line %u), not a function",
+                 callee_name,
+                 describe_symbol(func_sym),
+                 func_sym->loc.line);
     }
 
     return NULL;
@@ -1502,7 +1584,6 @@ static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExp
   AstExpr *callee = expr->expr_call.callee;
   AstExpr *object = callee->expr_member.object;
 
-  Symbol *object_sym = object->kind == AST_EXPR_IDENTIFIER ? scope_lookup(ctx, object->expr_identifier.name) : NULL;
   Type *object_type = sema_expr(ctx, object);
 
   if (object_type == type_error) {
@@ -1530,11 +1611,6 @@ static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExp
   Type *first_param_type = func_type->param_types[0];
   bool takes_address =
     type_is_pointer(first_param_type) && type_equals(first_param_type->pointer.base_type, object_type);
-
-  if (takes_address && object_sym && object_sym->value) {
-    sema_error(ctx, callee->loc, "Cannot take the address of constant '%s'", object_sym->name);
-    return NULL;
-  }
 
   AstExpr *receiver = NULL;
 
@@ -2139,13 +2215,7 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
                  expr->loc,
                  "Invalid assignment target: '%s' is %s, not a variable",
                  target->expr_identifier.name,
-                 sym->kind == SYMBOL_TYPE ? "a type" : "a function");
-      return type_error;
-    }
-
-    if (sym && sym->value) {
-      sema_expr(ctx, assign_expr->value);
-      sema_error(ctx, expr->loc, "Cannot assign to constant '%s'", target->expr_identifier.name);
+                 describe_symbol(sym));
       return type_error;
     }
   }
@@ -2182,9 +2252,10 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
   return target_type;
 }
 
-// Analyses an expression, records its type and returns it.
-Type *sema_expr(SemaContext *ctx, AstExpr *expr) {
-  assert(expr && "sema_expr called without an expression");
+// Analyses an expression, records its type and returns it. `hint` is the type it will be converted to, or NULL; only
+// array and struct literals use it.
+Type *sema_expr_hint(SemaContext *ctx, AstExpr *expr, Type *hint) {
+  assert(expr && "sema_expr_hint called without an expression");
 
   Type *result_type = NULL;
 
@@ -2198,11 +2269,11 @@ Type *sema_expr(SemaContext *ctx, AstExpr *expr) {
     break;
 
   case AST_EXPR_ARRAY_LITERAL:
-    result_type = sema_expr_array_literal(ctx, expr, NULL);
+    result_type = sema_expr_array_literal(ctx, expr, hint);
     break;
 
   case AST_EXPR_STRUCT_LITERAL:
-    result_type = sema_expr_struct_literal(ctx, expr, NULL);
+    result_type = sema_expr_struct_literal(ctx, expr, hint);
     break;
 
   case AST_EXPR_ADDR_OF:
@@ -2259,35 +2330,15 @@ Type *sema_expr(SemaContext *ctx, AstExpr *expr) {
   expr->type = result_type;
 
   if (result_type != type_error) {
-    sema_fold_constant(expr);
+    sema_fold_constant(ctx, expr);
   }
 
   return result_type;
 }
 
-// Like sema_expr, but `hint` is the type the expression will be converted to.
-Type *sema_expr_hint(SemaContext *ctx, AstExpr *expr, Type *hint) {
-  assert(expr && "sema_expr_hint called without an expression");
-
-  Type *result_type = NULL;
-
-  // Only the literals use the hint: the type of an array or a struct literal comes from the context
-  switch (expr->kind) {
-  case AST_EXPR_ARRAY_LITERAL:
-    result_type = sema_expr_array_literal(ctx, expr, hint);
-    break;
-
-  case AST_EXPR_STRUCT_LITERAL:
-    result_type = sema_expr_struct_literal(ctx, expr, hint);
-    break;
-
-  default:
-    return sema_expr(ctx, expr);
-  }
-
-  expr->type = result_type;
-
-  return result_type;
+// Analyses an expression whose context gives it no type.
+Type *sema_expr(SemaContext *ctx, AstExpr *expr) {
+  return sema_expr_hint(ctx, expr, NULL);
 }
 
 // Statement semantic analysis functions
@@ -2317,6 +2368,21 @@ static void sema_stmt_expression(SemaContext *ctx, AstStmt *stmt) {
   if (type == type_undef) {
     sema_error(ctx, stmt->loc, "'undef' can only initialize a variable");
   }
+}
+
+// Records the value of a scalar constant, which replaces it wherever it is used, if `init` has one.
+static void sema_set_constant_value(Symbol *var_sym, const AstExpr *init) {
+  if (!var_sym->is_const || init->type == type_undef) return;
+
+  Type *type = var_sym->type;
+  if (type_is_untyped(type) || type_is_numeric(type) || type_is_bool(type)) {
+    var_sym->constant = init->constant;
+  }
+}
+
+// Whether `ast_type` is `[_]T`, whose length comes from the initializer.
+static bool sema_is_inferred_array(const AstType *ast_type) {
+  return ast_type && ast_type->kind == AST_TYPE_ARRAY && !ast_type->type_array.length_expr;
 }
 
 // Resolves `[_]T` and analyses the initializer: a literal against the full type, other values first for their length.
@@ -2363,7 +2429,7 @@ static Type *sema_local_var_type(SemaContext *ctx, AstStmt *stmt) {
   AstType *declared_ast_type = local_var_stmt->type;
   AstExpr *init = local_var_stmt->init;
 
-  if (declared_ast_type && declared_ast_type->kind == AST_TYPE_ARRAY && !declared_ast_type->type_array.length_expr) {
+  if (sema_is_inferred_array(declared_ast_type)) {
     return sema_inferred_array_type(ctx, declared_ast_type, init);
   }
 
@@ -2425,8 +2491,8 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
   bool is_const = local_var_stmt->is_const;
   local_var_stmt->is_undef = init && init->type == type_undef;
 
-  bool is_untyped = is_const && !local_var_stmt->type && !local_var_stmt->is_undef && init->kind == AST_EXPR_LITERAL &&
-                    type_is_untyped(init->type);
+  bool is_untyped =
+    is_const && !local_var_stmt->type && !local_var_stmt->is_undef && init->constant && type_is_untyped(init->type);
 
   Type *var_type = is_untyped ? init->type : sema_local_var_storage_type(ctx, stmt, expected_type);
 
@@ -2435,13 +2501,8 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
 
   local_var_stmt->symbol->is_const = is_const;
 
-  // A scalar constant with a literal value is replaced by it wherever it is used
-  init = local_var_stmt->init;
-  bool is_scalar = is_untyped || type_is_numeric(var_type) || type_is_bool(var_type);
-
-  if (is_const && !local_var_stmt->is_undef && init->kind == AST_EXPR_LITERAL && is_scalar) {
-    local_var_stmt->symbol->value = init;
-  }
+  // The conversion to the type of the variable may have replaced the initializer
+  if (local_var_stmt->init) sema_set_constant_value(local_var_stmt->symbol, local_var_stmt->init);
 }
 
 static void sema_stmt_return(SemaContext *ctx, AstStmt *stmt) {
@@ -2656,7 +2717,7 @@ static void sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, con
 
   bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
 
-  if (value->kind != AST_EXPR_LITERAL && !empty_struct) {
+  if (!value->constant && !empty_struct) {
     sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
     return;
   }
@@ -2755,18 +2816,12 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   };
 }
 
-// Whether `ast_type` is `[_]T`, whose length comes from the initializer.
-static bool sema_is_inferred_array(const AstType *ast_type) {
-  return ast_type && ast_type->kind == AST_TYPE_ARRAY && !ast_type->type_array.length_expr;
-}
-
-// Whether a typed initializer is made only of literals; reports the first part that is not. An implicit cast of a
-// literal counts, but an array that converts to a slice or a pointer does not.
+// Whether a typed initializer is made only of constants; reports the first part that is not. An implicit cast of a
+// constant counts, but an array that converts to a slice or a pointer does not.
 static bool sema_check_constant(SemaContext *ctx, const AstExpr *expr, const Symbol *var_sym) {
-  switch (expr->kind) {
-  case AST_EXPR_LITERAL:
-    return true;
+  if (expr->constant) return true;
 
+  switch (expr->kind) {
   case AST_EXPR_ARRAY_LITERAL: {
     const AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
     if (array_literal_expr->is_repeat) return sema_check_constant(ctx, array_literal_expr->repeat.value, var_sym);
@@ -2784,7 +2839,7 @@ static bool sema_check_constant(SemaContext *ctx, const AstExpr *expr, const Sym
     return true;
 
   case AST_EXPR_CAST:
-    if (expr->expr_cast.implicit && expr->expr_cast.operand->kind == AST_EXPR_LITERAL) return true;
+    if (expr->expr_cast.implicit && expr->expr_cast.operand->constant) return true;
     break;
 
   default:
@@ -2817,9 +2872,9 @@ static void sema_type_global_init(SemaContext *ctx, AstDecl *decl) {
   } else {
     type = sema_expr(ctx, init);
 
-    if (var_sym->is_const && init->kind == AST_EXPR_LITERAL && type_is_untyped(type)) {
+    if (var_sym->is_const && init->constant && type_is_untyped(type)) {
       var_sym->type = type;
-      var_sym->value = init;
+      sema_set_constant_value(var_sym, init);
       return;
     }
 
@@ -2849,10 +2904,7 @@ static void sema_type_global_init(SemaContext *ctx, AstDecl *decl) {
     var_sym->type = sema_require_storage(ctx, decl->loc, variable_noun(var_decl->is_const), var_sym->name, type);
   }
 
-  if (var_sym->is_const && var_decl->init->kind == AST_EXPR_LITERAL &&
-      (type_is_numeric(var_sym->type) || type_is_bool(var_sym->type))) {
-    var_sym->value = var_decl->init;
-  }
+  sema_set_constant_value(var_sym, var_decl->init);
 }
 
 // Resolves the annotated type of a global, and drops an initializer that has no value to type.
@@ -3068,9 +3120,12 @@ static Type *sema_type_named(SemaContext *ctx, AstType *ast_type, bool need_comp
   }
 
   if (sym->kind != SYMBOL_TYPE) {
-    const char *what = sym->kind == SYMBOL_FUNCTION ? "a function" : sym->is_const ? "a constant" : "a variable";
-    sema_error(
-      ctx, ast_type->loc, "'%s' is %s, not a type (declared at line %u)", named_ast_type->name, what, sym->loc.line);
+    sema_error(ctx,
+               ast_type->loc,
+               "'%s' is %s, not a type (declared at line %u)",
+               named_ast_type->name,
+               describe_symbol(sym),
+               sym->loc.line);
     return type_error;
   }
 
@@ -3119,7 +3174,7 @@ static Type *sema_type_array(SemaContext *ctx, AstType *ast_type, bool need_comp
     return type_error;
   }
 
-  if (array_ast_type->length_expr->kind != AST_EXPR_LITERAL) {
+  if (!array_ast_type->length_expr->constant) {
     sema_error(ctx, array_ast_type->length_expr->loc, "Array length must be an integer literal");
     return type_error;
   }
