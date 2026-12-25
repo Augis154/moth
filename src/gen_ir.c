@@ -65,7 +65,7 @@ static IrAggId get_array_agg_id(IrGenContext *ctx, Type *type) {
   }
 
   IrAggField field = {.type = get_ir_type(ctx, element), .count = count};
-  return get_agg_id(ctx, type->alignment, &field, 1);
+  return get_agg_id(ctx, type_alignment(type), &field, 1);
 }
 
 // The id of the aggregate with the layout of `type`, a struct or a slice: its fields, in order.
@@ -79,7 +79,7 @@ static IrAggId get_fields_agg_id(IrGenContext *ctx, Type *type) {
     da_append(fields, field);
   }
 
-  IrAggId agg_id = get_agg_id(ctx, type->alignment, fields, da_len(fields));
+  IrAggId agg_id = get_agg_id(ctx, type_alignment(type), fields, da_len(fields));
   da_free(fields);
 
   return agg_id;
@@ -269,7 +269,7 @@ static IrReg emit_load(IrGenContext *ctx, IrReg addr, Type *type) {
 // Writes `value` of `type` to the address `addr`: an aggregate is copied, a scalar stored.
 static void emit_store(IrGenContext *ctx, IrReg value, IrReg addr, Type *value_type) {
   if (type_is_aggregate(value_type)) {
-    emit_ir_instr(ctx, IR_OP_MEMCPY, .arg1 = value, .arg2 = addr, .int_lit = value_type->size);
+    emit_ir_instr(ctx, IR_OP_MEMCPY, .arg1 = value, .arg2 = addr, .int_lit = type_size(value_type));
     return;
   }
 
@@ -335,7 +335,7 @@ static IrReg emit_slice_ptr(IrGenContext *ctx, IrReg slice, Type *slice_type) {
 
 // Stores `value` into `count` consecutive elements at `base`; `count` must be at least 1.
 static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_type, uint32_t count) {
-  uint32_t elem_size = elem_type->size;
+  uint32_t elem_size = type_size(elem_type);
 
   if (count == 1) {
     emit_store(ctx, value, base, elem_type);
@@ -373,13 +373,13 @@ static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_typ
 // Zeroes a value of `type` at `base` with stores as wide as its alignment allows; the size of a type is a multiple
 // of its alignment.
 static void emit_zero(IrGenContext *ctx, IrReg base, Type *type) {
-  Type *unit_type = type->alignment >= 8   ? type_i64
-                    : type->alignment >= 4 ? type_i32
-                    : type->alignment >= 2 ? type_i16
-                                           : type_i8;
+  Type *unit_type = type_alignment(type) >= 8   ? type_i64
+                    : type_alignment(type) >= 4 ? type_i32
+                    : type_alignment(type) >= 2 ? type_i16
+                                                : type_i8;
 
-  IrReg zero = emit_int_const(ctx, 0, IR_INT(unit_type->size, false));
-  emit_fill(ctx, base, zero, unit_type, type->size / unit_type->size);
+  IrReg zero = emit_int_const(ctx, 0, IR_INT(type_size(unit_type), false));
+  emit_fill(ctx, base, zero, unit_type, type_size(type) / type_size(unit_type));
 }
 
 // Reserves an entry-block stack slot for a value of `type`; the address is typed as the aggregate if it is one.
@@ -389,7 +389,7 @@ static IrReg queue_entry_alloc(IrGenContext *ctx, Type *type) {
   IrInstr alloc_instr = {
     .op = IR_OP_ALLOC,
     .res = slot,
-    .alloc = {.size = type->size, .alignment = type->alignment},
+    .alloc = {.size = type_size(type), .alignment = type_alignment(type)},
   };
   da_append(ctx->entry_allocs, alloc_instr);
 
@@ -645,7 +645,7 @@ static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
   uint32_t length = array_type->array.length;
 
   Type *elem_type = array_type->array.elem_type;
-  uint32_t elem_size = elem_type->size;
+  uint32_t elem_size = type_size(elem_type);
 
   IrReg array_addr = queue_entry_alloc(ctx, array_type);
 
@@ -709,7 +709,7 @@ static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr 
     target = emit_slice_ptr(ctx, target, target_type);
   }
 
-  return emit_elem_addr(ctx, target, index, type_elem(target_type)->size);
+  return emit_elem_addr(ctx, target, index, type_size(type_elem(target_type)));
 }
 
 // The address of a place: the slot of a variable, the pointer of `p.*`, the element of `xs[i]` or the field of `s.f`.
@@ -777,7 +777,7 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
     end = emit_field_load(ctx, target, slice_len_offset, type_i64);
   }
 
-  IrReg base = emit_elem_addr(ctx, data, start, type_elem(slice_type)->size);
+  IrReg base = emit_elem_addr(ctx, data, start, type_size(type_elem(slice_type)));
 
   IrReg len = new_reg(ctx, IR_I64);
   emit_ir_instr(ctx, IR_OP_SUB, .res = len, .arg1 = end, .arg2 = start);
@@ -859,7 +859,7 @@ static IrReg emit_pointer_arithmetic(IrGenContext *ctx, BinaryOp op, IrReg left,
   bool right_is_ptr = type_is_raw_pointer(right_type);
 
   Type *ptr_type = left_is_ptr ? left_type : right_type;
-  int64_t elem_size = ptr_type->pointer.base_type->size;
+  int64_t elem_size = type_size(ptr_type->pointer.base_type);
 
   if (left_is_ptr && right_is_ptr) {
     IrReg bytes = new_reg(ctx, IR_I64);
@@ -1254,10 +1254,10 @@ static void write_constant_value(IrGenContext *ctx, IrData *data, uint32_t offse
   } else if (type_is_float(type)) {
     double value = literal_float_value(constant);
     float narrow = (float)value;
-    memcpy(bytes, type->size == 4 ? (void *)&narrow : (void *)&value, type->size);
+    memcpy(bytes, type_size(type) == 4 ? (void *)&narrow : (void *)&value, type_size(type));
   } else {
     int64_t value = literal_int_value(constant);
-    memcpy(bytes, &value, type->size); // Little-endian, so the low bytes come first
+    memcpy(bytes, &value, type_size(type)); // Little-endian, so the low bytes come first
   }
 }
 
@@ -1279,14 +1279,14 @@ static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Typ
 
     if (array_literal_expr->is_repeat) {
       for (uint32_t i = 0; i < type->array.length; i++) {
-        write_constant(ctx, data, offset + i * elem_type->size, elem_type, array_literal_expr->repeat.value);
+        write_constant(ctx, data, offset + i * type_size(elem_type), elem_type, array_literal_expr->repeat.value);
       }
       return;
     }
 
     for (uint32_t i = 0; i < array_literal_expr->list.element_count; i++) {
       const AstArrayElement *element = &array_literal_expr->list.elements[i];
-      write_constant(ctx, data, offset + element->index * elem_type->size, elem_type, element->value);
+      write_constant(ctx, data, offset + element->index * type_size(elem_type), elem_type, element->value);
     }
     return;
   }
@@ -1322,10 +1322,10 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
   }
 
   Type *type = global_var_decl->symbol->type;
-  IrData data = {.name = global_var_decl->symbol->name, .size = type->size, .alignment = type->alignment};
+  IrData data = {.name = global_var_decl->symbol->name, .size = type_size(type), .alignment = type_alignment(type)};
 
   if (global_var_decl->init) {
-    data.bytes = arena_calloc(&ctx->arena, type->size);
+    data.bytes = arena_calloc(&ctx->arena, type_size(type));
     write_constant(ctx, &data, 0, type, global_var_decl->init);
   }
 

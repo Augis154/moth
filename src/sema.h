@@ -27,7 +27,7 @@ typedef struct {
 } SymbolLocal;
 
 // A named entity, and the source of truth for what a name means. The AST points at its symbol and the symbol at its
-// type; a type never points back.
+// type; only a struct type points back, so that its layout can be resolved when it is needed.
 struct Symbol_ {
   SymbolKind kind;
   uint32_t id;
@@ -46,6 +46,12 @@ struct Symbol_ {
   };
 };
 
+// An array type that was written before the size of its elements was known.
+typedef struct {
+  Type *type;
+  SourceLoc loc;
+} PendingArray;
+
 typedef struct {
   CompilationUnit *comp_unit;
 
@@ -60,7 +66,8 @@ typedef struct {
   uint32_t next_symbol_id;
   uint32_t loop_depth;
 
-  AstExpr **struct_literals; // Completed once every default value is typed
+  AstExpr **struct_literals;    // Completed once every default value is typed
+  PendingArray *pending_arrays; // Checked for their size once every struct is laid out
 } SemaContext;
 
 void sema_init(SemaContext *ctx, CompilationUnit *comp_unit);

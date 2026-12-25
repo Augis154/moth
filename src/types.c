@@ -11,9 +11,9 @@
 // Builtin types
 
 // A builtin is aligned to its size; one without storage gets 1, so that aligning to it is always valid.
-#define TYPE_DEFINE(type_kind, type_size, ident)                                                           \
-  static Type type_##ident##_def = {                                                                       \
-    .kind = type_kind, .size = type_size, .alignment = (type_size) > 0 ? (type_size) : 1, .name = #ident};
+#define TYPE_DEFINE(type_kind, bytes, ident)                                                   \
+  static Type type_##ident##_def = {                                                           \
+    .kind = type_kind, .size = bytes, .alignment = (bytes) > 0 ? (bytes) : 1, .name = #ident};
 TYPES_BUILTIN(TYPE_DEFINE)
 #undef TYPE_DEFINE
 
@@ -116,9 +116,30 @@ bool type_is_internal(Type *type) {
 
 // Properties
 
+uint32_t type_size(const Type *type) {
+  assert(type_is_complete(type) && "type_size: the layout of the type is not resolved");
+
+  if (type->kind != TYPE_KIND_ARRAY) return type->size;
+
+  // An array that is too large is reported by sema, so its size must not wrap around to a valid one
+  uint64_t size = (uint64_t)type_size(type->array.elem_type) * type->array.length;
+  return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
+}
+
+uint32_t type_alignment(const Type *type) {
+  assert(type_is_complete(type) && "type_alignment: the layout of the type is not resolved");
+
+  if (type->kind == TYPE_KIND_ARRAY) return type_alignment(type->array.elem_type);
+  return type->alignment;
+}
+
+bool type_is_complete(const Type *type) {
+  if (type->kind == TYPE_KIND_ARRAY) return type_is_complete(type->array.elem_type);
+  return type->kind != TYPE_KIND_STRUCT || type->size > 0;
+}
+
 bool type_has_storage(Type *type) {
-  if (!type) return false;
-  return type == type_error || type->size > 0;
+  return type && type != type_void && type != type_undef && type->kind != TYPE_KIND_FUNCTION;
 }
 
 bool type_can_have_methods(Type *type) {
@@ -189,24 +210,7 @@ bool type_is_orderable(Type *type) {
 // Relations between types
 
 bool type_equals(Type *a, Type *b) {
-  if (a == b) return true;
-  if (!a || !b) return false;
-  if (a == type_error || b == type_error) return true;
-
-  // `*T` and `[*]T` are different types, so the kinds must match too
-  if (type_is_any_pointer(a) && a->kind == b->kind) {
-    return type_equals(a->pointer.base_type, b->pointer.base_type);
-  }
-
-  if (type_is_array(a) && type_is_array(b)) {
-    return a->array.length == b->array.length && type_equals(a->array.elem_type, b->array.elem_type);
-  }
-
-  if (type_is_slice(a) && type_is_slice(b)) {
-    return type_equals(type_elem(a), type_elem(b));
-  }
-
-  return false;
+  return a == b || a == type_error || b == type_error;
 }
 
 // Implicit conversions. They keep every value, except that an integer may be rounded when it becomes a float.
@@ -273,7 +277,27 @@ Type *type_common(Type *a, Type *b) {
 
 // Building and deriving types
 
-static Type *new_pointer_type(CompilationUnit *comp_unit, TypeKind kind, const char *prefix, Type *base_type) {
+// What a built type is made of, which identifies it in the type table; it has no padding, as its bytes are the key.
+typedef struct {
+  Type *base_type;
+  uint32_t kind;
+  uint32_t length; // Of an array, otherwise 0
+} TypeKey;
+
+static Type *find_built_type(CompilationUnit *comp_unit, TypeKey key) {
+  return st_get_len(&comp_unit->type_table, (const char *)&key, sizeof(key));
+}
+
+static Type *add_built_type(CompilationUnit *comp_unit, TypeKey key, Type *type) {
+  st_set_len(&comp_unit->type_table, (const char *)&key, sizeof(key), type);
+  return type;
+}
+
+static Type *build_pointer_type(CompilationUnit *comp_unit, TypeKind kind, const char *prefix, Type *base_type) {
+  TypeKey key = {.base_type = base_type, .kind = kind};
+  Type *existing_type = find_built_type(comp_unit, key);
+  if (existing_type) return existing_type;
+
   size_t name_len = strlen(prefix) + strlen(base_type->name) + 1;
   char *name = arena_alloc(&comp_unit->arena, name_len);
   snprintf(name, name_len, "%s%s", prefix, base_type->name);
@@ -287,18 +311,24 @@ static Type *new_pointer_type(CompilationUnit *comp_unit, TypeKind kind, const c
     .pointer = {.base_type = base_type},
   };
 
-  return ptr_type;
+  return add_built_type(comp_unit, key, ptr_type);
 }
 
 Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type) {
-  return new_pointer_type(comp_unit, TYPE_KIND_POINTER, "*", base_type);
+  if (base_type == type_void) return type_void_ptr;
+
+  return build_pointer_type(comp_unit, TYPE_KIND_POINTER, "*", base_type);
 }
 
 Type *type_raw_pointer_to(CompilationUnit *comp_unit, Type *base_type) {
-  return new_pointer_type(comp_unit, TYPE_KIND_RAW_POINTER, "[*]", base_type);
+  return build_pointer_type(comp_unit, TYPE_KIND_RAW_POINTER, "[*]", base_type);
 }
 
 Type *type_array_of(CompilationUnit *comp_unit, Type *elem_type, uint32_t length) {
+  TypeKey key = {.base_type = elem_type, .kind = TYPE_KIND_ARRAY, .length = length};
+  Type *existing_type = find_built_type(comp_unit, key);
+  if (existing_type) return existing_type;
+
   size_t name_len = strlen(elem_type->name) + 16;
   char *name = arena_alloc(&comp_unit->arena, name_len);
   snprintf(name, name_len, "[%u]%s", length, elem_type->name);
@@ -307,12 +337,10 @@ Type *type_array_of(CompilationUnit *comp_unit, Type *elem_type, uint32_t length
   *array_type = (Type){
     .kind = TYPE_KIND_ARRAY,
     .name = name,
-    .size = elem_type->size * length,
-    .alignment = elem_type->alignment,
     .array = {.elem_type = elem_type, .length = length},
   };
 
-  return array_type;
+  return add_built_type(comp_unit, key, array_type);
 }
 
 typedef struct {
@@ -321,6 +349,10 @@ typedef struct {
 } SliceType;
 
 Type *type_slice_of(CompilationUnit *comp_unit, Type *elem_type) {
+  TypeKey key = {.base_type = elem_type, .kind = TYPE_KIND_SLICE};
+  Type *existing_type = find_built_type(comp_unit, key);
+  if (existing_type) return existing_type;
+
   size_t name_len = strlen(elem_type->name) + 3;
   char *name = arena_alloc(&comp_unit->arena, name_len);
   snprintf(name, name_len, "[]%s", elem_type->name);
@@ -342,7 +374,7 @@ Type *type_slice_of(CompilationUnit *comp_unit, Type *elem_type) {
     .structure = {.fields = slice->fields, .field_count = 2},
   };
 
-  return &slice->type;
+  return add_built_type(comp_unit, key, &slice->type);
 }
 
 Type *type_elem(Type *type) {

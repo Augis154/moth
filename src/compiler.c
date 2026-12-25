@@ -20,6 +20,7 @@ static void comp_unit_init(CompilationUnit *comp_unit) {
   comp_unit->arena = (Arena){0};
 
   st_init(&comp_unit->intern_table, 1024);
+  st_init(&comp_unit->type_table, 64);
 
   comp_unit->had_error = false;
 }
@@ -31,6 +32,7 @@ static void comp_unit_free(CompilationUnit *comp_unit) {
   }
 
   st_free(&comp_unit->intern_table);
+  st_free(&comp_unit->type_table);
 
   arena_free(&comp_unit->arena);
 }

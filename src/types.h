@@ -66,6 +66,7 @@ typedef struct {
 typedef struct {
   TypeField *fields;
   uint32_t field_count;
+  Symbol *symbol; // The struct's declaration, which resolves its layout; NULL for a slice
 } TypeStruct;
 
 typedef struct {
@@ -79,8 +80,8 @@ typedef struct {
 
 struct Type_ {
   TypeKind kind;
-  uint32_t size;
-  uint32_t alignment;
+  uint32_t size;      // Read with `type_size`: 0 for an array, and for a struct whose layout is not resolved yet
+  uint32_t alignment; // Read with `type_alignment`
   const char *name;
 
   union {
@@ -135,6 +136,15 @@ bool type_is_untyped(Type *type);
 bool type_is_internal(Type *type);
 
 // Properties
+
+// The size and alignment in bytes; the layout of a struct has to be resolved first
+uint32_t type_size(const Type *type);
+uint32_t type_alignment(const Type *type);
+
+// Whether the size is known: false for a struct whose layout is not resolved yet, and for an array of them
+bool type_is_complete(const Type *type);
+
+// Whether a value of the type can be stored; its layout does not have to be resolved
 bool type_has_storage(Type *type);
 // Whether methods can be declared on `type`: structs and the builtin scalar types
 bool type_can_have_methods(Type *type);
@@ -148,14 +158,14 @@ bool type_is_comparable(Type *type);
 bool type_is_orderable(Type *type);
 
 // Relations between types
-// Same type; pointers and arrays are compared by their element types (and length)
+// Same type; the error type equals every type, so that an error is reported once
 bool type_equals(Type *a, Type *b);
 // Whether a value of `from_type` converts implicitly to `to_type`
 bool type_can_widen_to(Type *from_type, Type *to_type);
 // The type both operands convert to, or NULL when they have none
 Type *type_common(Type *a, Type *b);
 
-// Building and deriving types
+// Building and deriving types; building the same type again gives the same `Type`
 // Builds the type `*base`
 Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type);
 // Builds the type `[*]base`

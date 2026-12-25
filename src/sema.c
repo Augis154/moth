@@ -616,7 +616,7 @@ static bool sema_fold_expr_binary(const AstExpr *expr, AstExprLiteral *literal) 
     return true;
   }
 
-  int64_t bits = type_is_untyped(expr->type) ? 64 : (int64_t)expr->type->size * 8;
+  int64_t bits = type_is_untyped(expr->type) ? 64 : (int64_t)type_size(expr->type) * 8;
   if (!sema_fold_int(op, left, right, bits, &value)) return false;
 
   *literal = sema_make_int_literal(value);
@@ -794,32 +794,49 @@ static void sema_coerce(SemaContext *ctx, AstExpr **slot, Type *to_type) {
 
 // Array types
 
-// The largest size of an array in bytes, so that every element offset fits a signed 32-bit displacement.
-#define ARRAY_MAX_SIZE INT32_MAX
+// The largest size of an array or a struct in bytes, so that every offset in it fits a signed 32-bit displacement.
+#define TYPE_MAX_SIZE INT32_MAX
+
+// Reports an array whose size in bytes is above the limit; returns whether it fits.
+static bool sema_check_array_size(SemaContext *ctx, SourceLoc loc, Type *elem_type, uint32_t elem_size,
+                                  uint64_t length) {
+  if (length <= TYPE_MAX_SIZE / elem_size) return true;
+
+  sema_error(ctx, loc, "Array of %llu '%s' is too large", (unsigned long long)length, type_display_name(elem_type));
+  return false;
+}
 
 // Builds `[length]elem_type`, or reports an error and gives type_error if its elements have no size or it is too large.
+// The size is checked later if the layout of the elements is not resolved yet.
 static Type *sema_array_of(SemaContext *ctx, SourceLoc loc, Type *elem_type, uint64_t length) {
   if (elem_type == type_error) {
     return type_error;
   }
 
-  if (elem_type->size == 0) {
+  if (!type_has_storage(elem_type)) {
     sema_error(ctx, loc, "Cannot make an array of '%s'", type_display_name(elem_type));
     return type_error;
   }
 
-  if (length > ARRAY_MAX_SIZE / elem_type->size) {
-    sema_error(ctx, loc, "Array of %llu '%s' is too large", (unsigned long long)length, type_display_name(elem_type));
+  // An element takes at least a byte, so the check also keeps the length within 32 bits
+  bool is_complete = type_is_complete(elem_type);
+  if (!sema_check_array_size(ctx, loc, elem_type, is_complete ? type_size(elem_type) : 1, length)) {
     return type_error;
   }
 
-  // The size check above keeps the length within 32 bits.
-  return type_array_of(ctx->comp_unit, elem_type, (uint32_t)length);
+  Type *array_type = type_array_of(ctx->comp_unit, elem_type, (uint32_t)length);
+
+  if (!is_complete) {
+    da_append(ctx->pending_arrays, ((PendingArray){.type = array_type, .loc = loc}));
+  }
+
+  return array_type;
 }
 
 // Expression semantic analysis functions
 
 static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym);
+static bool sema_complete_type(SemaContext *ctx, Type *type);
 
 // Types a literal, which is its own constant value.
 static Type *sema_expr_literal(SemaContext *ctx, AstExpr *expr) {
@@ -1141,6 +1158,10 @@ static Type *sema_expr_struct_literal(SemaContext *ctx, AstExpr *expr, Type *hin
 
     if (!type_is_struct(struct_type)) {
       sema_error(ctx, expr->loc, "Cannot convert a struct literal to '%s'", type_display_name(struct_type));
+      return type_error;
+    }
+
+    if (!sema_complete_type(ctx, struct_type)) {
       return type_error;
     }
   }
@@ -2637,6 +2658,7 @@ static void sema_declare_struct(SemaContext *ctx, AstDecl *decl) {
   };
 
   struct_decl->symbol = sema_declare(ctx, decl, struct_decl->name, SYMBOL_TYPE, struct_type);
+  struct_type->structure.symbol = struct_decl->symbol;
 }
 
 // Declares a global as the error type, which the resolve and defaults passes replace.
@@ -2766,13 +2788,11 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   uint32_t field_count = struct_decl->field_count;
   TypeField *fields = arena_alloc(&ctx->comp_unit->arena, sizeof(TypeField) * field_count);
 
-  uint32_t current_offset = 0;
+  uint64_t current_offset = 0;
   uint32_t max_align = 1;
-  bool fields_ok = true;
 
   if (field_count == 0) {
     sema_error(ctx, decl->loc, "Struct '%s' has no fields", struct_decl->name);
-    fields_ok = false;
   }
 
   for (uint32_t i = 0; i < field_count; i++) {
@@ -2784,11 +2804,7 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
       field_type = type_error;
     }
 
-    if (field_type == type_error) {
-      fields_ok = false;
-    }
-
-    current_offset = align_to(current_offset, field_type->alignment);
+    current_offset = align_to(current_offset, type_alignment(field_type));
 
     if (field->default_value) {
       sema_default_value(ctx, &field->default_value, field_type, "field", field->name);
@@ -2801,18 +2817,26 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
       .default_value = field->default_value,
     };
 
-    current_offset += field_type->size;
-    max_align = field_type->alignment > max_align ? field_type->alignment : max_align;
+    current_offset += type_size(field_type);
+    max_align = type_alignment(field_type) > max_align ? type_alignment(field_type) : max_align;
   }
 
-  uint32_t total_size = align_to(current_offset, max_align);
-  total_size = total_size > 0 || fields_ok ? total_size : 1;
+  uint64_t total_size = align_to(current_offset, max_align);
+
+  if (total_size > TYPE_MAX_SIZE) {
+    sema_error(ctx, decl->loc, "Struct '%s' is too large", struct_decl->name);
+    total_size = 1;
+  }
+
+  // Only an invalid struct has no size, which would count as not resolved
+  if (total_size == 0) total_size = 1;
 
   sym->type->size = total_size;
   sym->type->alignment = max_align;
   sym->type->structure = (TypeStruct){
     .fields = fields,
     .field_count = field_count,
+    .symbol = sym,
   };
 }
 
@@ -3106,10 +3130,10 @@ static void sema_check_decl(SemaContext *ctx, AstDecl *decl) {
 
 // Type semantic analysis functions
 
-static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type, bool need_complete);
+static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type);
 
 // Resolves a type name such as i32.
-static Type *sema_type_named(SemaContext *ctx, AstType *ast_type, bool need_complete) {
+static Type *sema_type_named(SemaContext *ctx, AstType *ast_type) {
   AstTypeNamed *named_ast_type = &ast_type->type_named;
   assert(named_ast_type->name && "the parser always provides the name of a named type");
 
@@ -3129,10 +3153,6 @@ static Type *sema_type_named(SemaContext *ctx, AstType *ast_type, bool need_comp
     return type_error;
   }
 
-  if (need_complete && !sema_resolve_symbol(ctx, sym)) {
-    return type_error;
-  }
-
   return sym->type;
 }
 
@@ -3141,7 +3161,7 @@ static Type *sema_type_pointer(SemaContext *ctx, AstType *ast_type) {
   bool is_raw = ast_type->kind == AST_TYPE_RAW_POINTER;
   AstType *base_ast_type = is_raw ? ast_type->type_raw_pointer.base_type : ast_type->type_pointer.base_type;
 
-  Type *base_type = sema_type_impl(ctx, base_ast_type, false);
+  Type *base_type = sema_type_impl(ctx, base_ast_type);
 
   if (base_type == type_error) {
     return type_error;
@@ -3151,7 +3171,7 @@ static Type *sema_type_pointer(SemaContext *ctx, AstType *ast_type) {
 }
 
 // Resolves `[N]T`: the length must be a positive integer literal.
-static Type *sema_type_array(SemaContext *ctx, AstType *ast_type, bool need_complete) {
+static Type *sema_type_array(SemaContext *ctx, AstType *ast_type) {
   AstTypeArray *array_ast_type = &ast_type->type_array;
 
   if (!array_ast_type->length_expr) {
@@ -3159,7 +3179,7 @@ static Type *sema_type_array(SemaContext *ctx, AstType *ast_type, bool need_comp
     return type_error;
   }
 
-  Type *elem_type = sema_type_impl(ctx, array_ast_type->elem_type, need_complete);
+  Type *elem_type = sema_type_impl(ctx, array_ast_type->elem_type);
   Type *length_type = sema_expr(ctx, array_ast_type->length_expr);
 
   if (elem_type == type_error || length_type == type_error) {
@@ -3195,7 +3215,7 @@ static Type *sema_type_array(SemaContext *ctx, AstType *ast_type, bool need_comp
 
 // Resolves `[]T`.
 static Type *sema_type_slice(SemaContext *ctx, AstType *ast_type) {
-  Type *elem_type = sema_type_impl(ctx, ast_type->type_slice.elem_type, false);
+  Type *elem_type = sema_type_impl(ctx, ast_type->type_slice.elem_type);
 
   if (elem_type == type_error) {
     return type_error;
@@ -3209,7 +3229,8 @@ static Type *sema_type_slice(SemaContext *ctx, AstType *ast_type) {
   return type_slice_of(ctx->comp_unit, elem_type);
 }
 
-static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type, bool need_complete) {
+// Resolves a written type without the layout of the structs it names, which a pointer or a slice does not need.
+static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type) {
   if (!ast_type) {
     return type_void;
   }
@@ -3219,12 +3240,12 @@ static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type, bool need_compl
     sema_error(ctx, ast_type->loc, "Invalid type");
     return type_error;
   case AST_TYPE_NAMED:
-    return sema_type_named(ctx, ast_type, need_complete);
+    return sema_type_named(ctx, ast_type);
   case AST_TYPE_POINTER:
   case AST_TYPE_RAW_POINTER:
     return sema_type_pointer(ctx, ast_type);
   case AST_TYPE_ARRAY:
-    return sema_type_array(ctx, ast_type, need_complete);
+    return sema_type_array(ctx, ast_type);
   case AST_TYPE_SLICE:
     return sema_type_slice(ctx, ast_type);
   }
@@ -3233,9 +3254,19 @@ static Type *sema_type_impl(SemaContext *ctx, AstType *ast_type, bool need_compl
   return type_error;
 }
 
-// Resolves a written type to a Type: no type means void.
+// Resolves the layout of the struct that a value of `type` contains; false if that struct contains itself.
+static bool sema_complete_type(SemaContext *ctx, Type *type) {
+  while (type_is_array(type)) {
+    type = type->array.elem_type;
+  }
+
+  return !type_is_struct(type) || sema_resolve_symbol(ctx, type->structure.symbol);
+}
+
+// Resolves the written type of a value, with its layout: no type means void.
 Type *sema_type(SemaContext *ctx, AstType *ast_type) {
-  return sema_type_impl(ctx, ast_type, true);
+  Type *type = sema_type_impl(ctx, ast_type);
+  return sema_complete_type(ctx, type) ? type : type_error;
 }
 
 // Semantic analysis functions
@@ -3260,6 +3291,7 @@ void sema_init(SemaContext *ctx, CompilationUnit *comp_unit) {
   ctx->loop_depth = 0;
   ctx->current_function = NULL;
   ctx->struct_literals = NULL;
+  ctx->pending_arrays = NULL;
 
   st_init(&ctx->symbol_table, 1024);
   sema_init_builtins(ctx);
@@ -3268,6 +3300,7 @@ void sema_init(SemaContext *ctx, CompilationUnit *comp_unit) {
 void sema_free(SemaContext *ctx) {
   da_free(ctx->locals);
   da_free(ctx->struct_literals);
+  da_free(ctx->pending_arrays);
   st_free(&ctx->symbol_table);
 }
 
@@ -3349,6 +3382,12 @@ void sema_program(SemaContext *ctx, AstProgram *program) {
   // Resolve signatures and struct layouts, which can name any declaration
   for (uint32_t i = 0; i < program->decl_count; i++) {
     sema_resolve_symbol(ctx, decl_symbol(program->decls[i]));
+  }
+
+  for (size_t i = 0; i < da_len(ctx->pending_arrays); i++) {
+    const PendingArray *pending = &ctx->pending_arrays[i];
+    Type *elem_type = pending->type->array.elem_type;
+    sema_check_array_size(ctx, pending->loc, elem_type, type_size(elem_type), pending->type->array.length);
   }
 
   // Check function bodies, whose calls copy the typed defaults
