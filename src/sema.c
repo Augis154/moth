@@ -2403,8 +2403,8 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
 
 // Declaration semantic analysis functions
 
-// Declarations are analysed in four stages: declare puts every name in scope, resolve works out types, layouts and
-// global values on demand, defaults types the default values, and check analyses the function bodies.
+// Declarations are analysed in three stages: declare puts every name in scope, resolve works out types, layouts and
+// constant values on demand, and check analyses the function bodies.
 
 // Declare: names
 
@@ -2501,6 +2501,38 @@ static void sema_declare_decl(SemaContext *ctx, AstDecl *decl) {
   }
 }
 
+// Resolve: default values
+
+// Types a default value in place: a literal that converts to `type`. `what` and `name` are for errors.
+static void sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
+  AstExpr *value = *slot;
+
+  Type *value_type = sema_expr_hint(ctx, value, type);
+  if (value_type == type_error) {
+    return;
+  }
+
+  bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
+
+  if (value->kind != AST_EXPR_LITERAL && !empty_struct) {
+    sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
+    return;
+  }
+
+  if (!type_can_widen_to(value_type, type)) {
+    sema_error(ctx,
+               value->loc,
+               "Default value for %s '%s' has type '%s', which cannot be converted to '%s'",
+               what,
+               name,
+               type_display_name(value_type),
+               type_display_name(type));
+    return;
+  }
+
+  sema_coerce(ctx, slot, type);
+}
+
 // Resolve: types
 
 // Reports field `index` of a struct if an earlier field has the same name; returns whether it is a duplicate.
@@ -2555,10 +2587,15 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
 
     current_offset = align_to(current_offset, field_type->alignment);
 
+    if (field->default_value) {
+      sema_default_value(ctx, &field->default_value, field_type, "field", field->name);
+    }
+
     fields[i] = (TypeField){
       .name = field->name,
       .type = field_type,
       .offset = current_offset,
+      .default_value = field->default_value,
     };
 
     current_offset += field_type->size;
@@ -2722,6 +2759,7 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
     param_types[i] = sema_require_storage(ctx, param->loc, "parameter", param->name, sema_type(ctx, param->type));
 
     if (param->default_value) {
+      sema_default_value(ctx, &param->default_value, param_types[i], "parameter", param->name);
       continue;
     }
 
@@ -2785,91 +2823,6 @@ static bool sema_resolve_symbol(SemaContext *ctx, Symbol *sym) {
 
   sym->resolve_state = SYMBOL_STATE_RESOLVED;
   return true;
-}
-
-// Defaults: parameter and field values
-
-// Types a default value in place: a literal that converts to `type`. `what` and `name` are for errors.
-static void sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
-  AstExpr *value = *slot;
-
-  Type *value_type = sema_expr_hint(ctx, value, type);
-  if (value_type == type_error) {
-    return;
-  }
-
-  bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
-
-  if (value->kind != AST_EXPR_LITERAL && !empty_struct) {
-    sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
-    return;
-  }
-
-  if (!type_can_widen_to(value_type, type)) {
-    sema_error(ctx,
-               value->loc,
-               "Default value for %s '%s' has type '%s', which cannot be converted to '%s'",
-               what,
-               name,
-               type_display_name(value_type),
-               type_display_name(type));
-    return;
-  }
-
-  sema_coerce(ctx, slot, type);
-}
-
-// Types the default values of the fields of a struct and records them in its type.
-static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
-  AstDeclStruct *struct_decl = &decl->decl_struct;
-  Symbol *struct_sym = struct_decl->symbol;
-
-  for (uint32_t i = 0; i < struct_decl->field_count; i++) {
-    AstStructField *field = &struct_decl->fields[i];
-
-    if (!field->default_value) {
-      continue;
-    }
-
-    Type *field_type = struct_sym->type->structure.fields[i].type;
-    sema_default_value(ctx, &field->default_value, field_type, "field", field->name);
-
-    struct_sym->type->structure.fields[i].default_value = field->default_value;
-  }
-}
-
-// Types the default values of the parameters: each must be a literal that converts to the parameter type.
-static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
-  AstDeclFunction *func_decl = &decl->decl_function;
-  Symbol *func_sym = func_decl->symbol;
-
-  for (uint32_t i = 0; i < func_decl->param_count; i++) {
-    AstParam *param = &func_decl->params[i];
-
-    if (!param->default_value) {
-      continue;
-    }
-
-    Type *param_type = func_sym->type->function.param_types[i];
-    sema_default_value(ctx, &param->default_value, param_type, "parameter", param->name);
-  }
-}
-
-// Types the default values of a declaration, before any body uses them.
-static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
-  switch (decl->kind) {
-  case AST_DECL_STRUCT:
-    sema_defaults_struct(ctx, decl);
-    break;
-
-  case AST_DECL_FUNCTION:
-    sema_defaults_function(ctx, decl);
-    break;
-
-  case AST_DECL_GLOBAL_VAR:
-  case AST_DECL_INVALID:
-    break;
-  }
 }
 
 // Check: function bodies
@@ -3181,7 +3134,7 @@ static Symbol *decl_symbol(const AstDecl *decl) {
   UNREACHABLE("decl_symbol: invalid declaration");
 }
 
-// Runs the stages over all declarations: declare, resolve, type the defaults and check; then completes literals.
+// Runs the stages over all declarations: declare, resolve and check; then completes literals.
 void sema_program(SemaContext *ctx, AstProgram *program) {
   // Declare every name, structs first so that the owner type of a method exists
   for (uint32_t i = 0; i < program->decl_count; i++) {
@@ -3199,11 +3152,6 @@ void sema_program(SemaContext *ctx, AstProgram *program) {
   // Resolve signatures and struct layouts, which can name any declaration
   for (uint32_t i = 0; i < program->decl_count; i++) {
     sema_resolve_symbol(ctx, decl_symbol(program->decls[i]));
-  }
-
-  // Type default values and global initializers, which give unannotated globals their type
-  for (uint32_t i = 0; i < program->decl_count; i++) {
-    sema_defaults_decl(ctx, program->decls[i]);
   }
 
   // Check function bodies, whose calls copy the typed defaults
