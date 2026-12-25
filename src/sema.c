@@ -8,6 +8,7 @@
 #include "types.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -349,25 +350,78 @@ static AstExprLiteral sema_make_int_literal(int64_t value) {
   return (AstExprLiteral){.kind = AST_LITERAL_INT, .int_value = {.magnitude = magnitude, .negative = negative}};
 }
 
-// Computes `op operand`; false when the result is not representable.
-static bool sema_fold_unary(UnaryOp op, int64_t operand, int64_t *result) {
-  switch (op) {
-  case UNOP_NEGATE:
-    return !__builtin_sub_overflow((int64_t)0, operand, result);
-  case UNOP_BIT_NOT:
-    *result = ~operand;
-    return true;
+// Whether `expr` is a numeric literal that can be read as a float; an f32 is rounded as at run time.
+static bool sema_float_literal(const AstExpr *expr, double *value) {
+  bool negative;
+  uint64_t magnitude;
 
-  case UNOP_NOT:
-  case UNOP_COUNT:
+  if (expr->kind != AST_EXPR_LITERAL) return false;
+
+  if (expr->expr_literal.kind == AST_LITERAL_FLOAT) {
+    *value = expr->expr_literal.float_value;
+  } else if (sema_int_literal_parts(expr, &negative, &magnitude)) {
+    *value = negative ? -(double)magnitude : (double)magnitude;
+  } else {
     return false;
   }
 
-  UNREACHABLE("sema_fold_unary: unhandled operator");
+  if (expr->type == type_f32) *value = (float)*value;
+  return true;
 }
 
-// Computes `left op right`; false when the operator has no integer result or the result is not representable.
-static bool sema_fold_binary(BinaryOp op, int64_t left, int64_t right, int64_t bits, int64_t *result) {
+// A float literal of `value`, rounded to `type`; false for inf and nan, which are left to run time.
+static bool sema_make_float_literal(const Type *type, double value, AstExprLiteral *literal) {
+  if (type == type_f32) value = (float)value;
+  if (!isfinite(value)) return false;
+
+  *literal = (AstExprLiteral){.kind = AST_LITERAL_FLOAT, .float_value = value};
+  return true;
+}
+
+// Whether `expr` is a bool, integer or character literal, the operands integer folding works on.
+static bool sema_scalar_literal(const AstExpr *expr, int64_t *value) {
+  if (expr->kind == AST_EXPR_LITERAL &&
+      (expr->expr_literal.kind == AST_LITERAL_TRUE || expr->expr_literal.kind == AST_LITERAL_FALSE)) {
+    *value = expr->expr_literal.kind == AST_LITERAL_TRUE;
+    return true;
+  }
+
+  return sema_int_literal(expr, value);
+}
+
+// A bool literal of `value`.
+static AstExprLiteral sema_make_bool_literal(bool value) {
+  return (AstExprLiteral){.kind = value ? AST_LITERAL_TRUE : AST_LITERAL_FALSE};
+}
+
+// Computes a comparison from the order of its operands (negative, zero or positive); false for any other operator.
+static bool sema_fold_comparison(BinaryOp op, int order, bool *result) {
+  switch (op) {
+  case BINOP_LESS:
+    *result = order < 0;
+    return true;
+  case BINOP_GREATER:
+    *result = order > 0;
+    return true;
+  case BINOP_EQ:
+    *result = order == 0;
+    return true;
+  case BINOP_NOT_EQ:
+    *result = order != 0;
+    return true;
+  case BINOP_LESS_EQ:
+    *result = order <= 0;
+    return true;
+  case BINOP_GREATER_EQ:
+    *result = order >= 0;
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Computes integer arithmetic on `bits` wide operands; false when the result is not representable.
+static bool sema_fold_int(BinaryOp op, int64_t left, int64_t right, int64_t bits, int64_t *result) {
   switch (op) {
   case BINOP_ADD:
     return !__builtin_add_overflow(left, right, result);
@@ -402,73 +456,160 @@ static bool sema_fold_binary(BinaryOp op, int64_t left, int64_t right, int64_t b
     *result = left >> right;
     return true;
 
-  case BINOP_LESS:
-  case BINOP_GREATER:
-  case BINOP_EQ:
-  case BINOP_NOT_EQ:
-  case BINOP_LESS_EQ:
-  case BINOP_GREATER_EQ:
-  case BINOP_COUNT:
+  default:
+    return false;
+  }
+}
+
+// Computes float arithmetic; false for an operator that does not take floats.
+static bool sema_fold_float(BinaryOp op, double left, double right, double *result) {
+  switch (op) {
+  case BINOP_ADD:
+    *result = left + right;
+    return true;
+  case BINOP_SUB:
+    *result = left - right;
+    return true;
+  case BINOP_MUL:
+    *result = left * right;
+    return true;
+  case BINOP_DIV:
+    *result = left / right;
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Folds `!`, `~` and `-`.
+static bool sema_fold_expr_unary(const AstExpr *expr, AstExprLiteral *literal) {
+  const AstExpr *operand_expr = expr->expr_unary.operand;
+  int64_t value;
+
+  switch (expr->expr_unary.op) {
+  case UNOP_NOT:
+    if (!sema_scalar_literal(operand_expr, &value)) return false;
+    *literal = sema_make_bool_literal(!value);
+    return true;
+
+  case UNOP_BIT_NOT:
+    if (!sema_int_literal(operand_expr, &value)) return false;
+    *literal = sema_make_int_literal(~value);
+    return true;
+
+  case UNOP_NEGATE: {
+    if (type_is_float(expr->type)) {
+      double operand;
+      return sema_float_literal(operand_expr, &operand) && sema_make_float_literal(expr->type, -operand, literal);
+    }
+
+    // Flipping the sign also covers 2^63, which no int64 holds
+    bool negative;
+    uint64_t magnitude;
+    if (!sema_int_literal_parts(operand_expr, &negative, &magnitude)) return false;
+
+    *literal = (AstExprLiteral){.kind = AST_LITERAL_INT,
+                                .int_value = {.magnitude = magnitude, .negative = !negative && magnitude != 0}};
+    return true;
+  }
+
+  case UNOP_COUNT:
     return false;
   }
 
-  UNREACHABLE("sema_fold_binary: unhandled operator");
+  UNREACHABLE("sema_fold_expr_unary: unhandled operator");
+}
+
+// Folds arithmetic, bit operators and comparisons.
+static bool sema_fold_expr_binary(const AstExpr *expr, AstExprLiteral *literal) {
+  const AstExpr *left_expr = expr->expr_binary.left;
+  const AstExpr *right_expr = expr->expr_binary.right;
+  BinaryOp op = expr->expr_binary.op;
+  bool truth;
+
+  if (type_is_float(left_expr->type) || type_is_float(right_expr->type)) {
+    double left, right, value;
+    if (!sema_float_literal(left_expr, &left) || !sema_float_literal(right_expr, &right)) return false;
+
+    // Float literals are always finite, so two of them are always ordered
+    if (sema_fold_comparison(op, (left > right) - (left < right), &truth)) {
+      *literal = sema_make_bool_literal(truth);
+      return true;
+    }
+
+    return sema_fold_float(op, left, right, &value) && sema_make_float_literal(expr->type, value, literal);
+  }
+
+  int64_t left, right, value;
+  if (!sema_scalar_literal(left_expr, &left) || !sema_scalar_literal(right_expr, &right)) return false;
+
+  if (sema_fold_comparison(op, (left > right) - (left < right), &truth)) {
+    *literal = sema_make_bool_literal(truth);
+    return true;
+  }
+
+  int64_t bits = type_is_untyped(expr->type) ? 64 : (int64_t)expr->type->size * 8;
+  if (!sema_fold_int(op, left, right, bits, &value)) return false;
+
+  *literal = sema_make_int_literal(value);
+  return true;
+}
+
+// The right operand only matters, and only has to be constant, when the left one does not decide the result.
+static bool sema_fold_expr_logical(const AstExpr *expr, AstExprLiteral *literal) {
+  bool decides = expr->expr_logical.op == LOGIC_OR;
+  int64_t value;
+
+  if (!sema_scalar_literal(expr->expr_logical.left, &value)) return false;
+  if (value != decides && !sema_scalar_literal(expr->expr_logical.right, &value)) return false;
+
+  *literal = sema_make_bool_literal(value);
+  return true;
+}
+
+// Folds casts to a float, and casts between integers.
+static bool sema_fold_expr_cast(const AstExpr *expr, AstExprLiteral *literal) {
+  const AstExpr *operand_expr = expr->expr_cast.operand;
+
+  if (type_is_float(expr->type)) {
+    double operand;
+    return sema_float_literal(operand_expr, &operand) && sema_make_float_literal(expr->type, operand, literal);
+  }
+
+  // Float to integer is left to run time
+  int64_t value;
+  if (!type_is_integer(expr->type) || type_is_float(operand_expr->type) || !sema_int_literal(operand_expr, &value)) {
+    return false;
+  }
+
+  *literal = sema_make_int_literal(value);
+  return true;
 }
 
 // Replaces an expression on literal operands by the literal of its value, if the value fits its type.
 static void sema_fold_constant(AstExpr *expr) {
   AstExprLiteral literal;
-  int64_t left, right, value;
+  bool folded;
 
   switch (expr->kind) {
-  case AST_EXPR_UNARY: {
-    const AstExpr *operand_expr = expr->expr_unary.operand;
-
-    // Negating a numeric literal flips its sign, which for integers also covers 2^63, which no int64 holds
-    if (expr->expr_unary.op == UNOP_NEGATE && operand_expr->kind == AST_EXPR_LITERAL) {
-      literal = operand_expr->expr_literal;
-
-      if (literal.kind == AST_LITERAL_FLOAT) {
-        literal.float_value = -literal.float_value;
-        break;
-      }
-
-      if (literal.kind == AST_LITERAL_INT) {
-        literal.int_value.negative = !literal.int_value.negative && literal.int_value.magnitude != 0;
-        break;
-      }
-    }
-
-    if (!sema_int_literal(operand_expr, &right)) return;
-    if (!sema_fold_unary(expr->expr_unary.op, right, &value)) return;
-
-    literal = sema_make_int_literal(value);
+  case AST_EXPR_UNARY:
+    folded = sema_fold_expr_unary(expr, &literal);
     break;
-  }
-
-  case AST_EXPR_BINARY: {
-    int64_t bits = type_is_untyped(expr->type) ? 64 : (int64_t)expr->type->size * 8;
-
-    if (!sema_int_literal(expr->expr_binary.left, &left)) return;
-    if (!sema_int_literal(expr->expr_binary.right, &right)) return;
-    if (!sema_fold_binary(expr->expr_binary.op, left, right, bits, &value)) return;
-
-    literal = sema_make_int_literal(value);
+  case AST_EXPR_BINARY:
+    folded = sema_fold_expr_binary(expr, &literal);
     break;
-  }
-
+  case AST_EXPR_LOGICAL:
+    folded = sema_fold_expr_logical(expr, &literal);
+    break;
   case AST_EXPR_CAST:
-    if (!type_is_integer(expr->type)) return;
-    if (!sema_int_literal(expr->expr_cast.operand, &value)) return;
-
-    literal = sema_make_int_literal(value);
+    folded = sema_fold_expr_cast(expr, &literal);
     break;
-
   default:
     return;
   }
 
-  // A typed result that does not fit is left to run time
+  if (!folded) return;
+
   if (literal.kind == AST_LITERAL_INT && !type_is_untyped(expr->type) &&
       !type_int_fits(expr->type, literal.int_value.negative, literal.int_value.magnitude)) {
     return;
@@ -1668,7 +1809,7 @@ static Type *sema_pointer_arithmetic(SemaContext *ctx, AstExpr *expr, Type *left
   return ptr_type;
 }
 
-// Reports a literal zero on the right of `/` or `%`.
+// Reports a literal zero on the right of an integer `/` or `%`.
 static bool sema_check_divisor(SemaContext *ctx, BinaryOp op, AstExpr *right) {
   int64_t divisor;
   if ((op != BINOP_DIV && op != BINOP_MOD) || !sema_int_literal(right, &divisor) || divisor != 0) return true;
@@ -1681,7 +1822,8 @@ static bool sema_check_divisor(SemaContext *ctx, BinaryOp op, AstExpr *right) {
 static Type *sema_numeric_result(SemaContext *ctx, AstExpr *expr, Type *common_type) {
   AstExprBinary *binary_expr = &expr->expr_binary;
 
-  if (!sema_check_divisor(ctx, binary_expr->op, binary_expr->right)) return type_error;
+  // Float division by zero is defined, so only integers are checked
+  if (!type_is_float(common_type) && !sema_check_divisor(ctx, binary_expr->op, binary_expr->right)) return type_error;
 
   // Untyped operands stay untyped so a later consumer can pick the concrete type.
   if (!type_is_untyped(common_type)) {
