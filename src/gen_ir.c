@@ -1064,13 +1064,13 @@ static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
   AstStmtLocalVar *local_var_stmt = &stmt->stmt_local_var;
 
   Symbol *sym = local_var_stmt->symbol;
-  IrReg slot = queue_entry_alloc(ctx, sym->type);
 
+  if (sym->value != NULL) return;
+
+  IrReg slot = queue_entry_alloc(ctx, sym->type);
   bind_symbol_slot(ctx, sym, slot);
 
-  if (local_var_stmt->is_undef) {
-    return;
-  }
+  if (local_var_stmt->is_undef) return;
 
   IrReg init = emit_expr(ctx, local_var_stmt->init);
 
@@ -1285,6 +1285,10 @@ static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
   assert(decl && "emit_decl_global_var: decl is NULL");
 
   AstDeclGlobalVar *global_var_decl = &decl->decl_global_var;
+
+  if (global_var_decl->symbol->value != NULL) {
+    return;
+  }
 
   if (global_var_decl->is_extern) {
     IrData data = {.name = global_var_decl->symbol->name, .is_extern = true};

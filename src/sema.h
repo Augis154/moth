@@ -31,12 +31,12 @@ typedef struct {
 struct Symbol_ {
   SymbolKind kind;
   uint32_t id;
+  SourceLoc loc;
 
   const char *name;
   Type *type;
   bool is_const;
-
-  SourceLoc loc;
+  AstExpr *value;
 
   SymbolState resolve_state;
 
