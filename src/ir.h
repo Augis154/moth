@@ -19,7 +19,6 @@ typedef enum {
   IR_OP_LOAD,
   IR_OP_STORE,
   IR_OP_MEMCPY,
-  IR_OP_MEMSET,
 
   // Unary arithmetic and logic
   IR_OP_NEGATE,
@@ -64,7 +63,6 @@ typedef enum {
   // Control flow within a function
   IR_OP_LABEL,
   IR_OP_JUMP,
-  IR_OP_JZ,
   IR_OP_JNZ,
 
   // Calls and returns
@@ -90,9 +88,7 @@ typedef struct {
 } IrDataId;
 
 #define IR_NULL_REG ((IrReg){0})
-#define IR_NULL_LABEL ((IrLabel){0})
 
-// A stack slot; both fields come from the `Type` of the value it holds.
 typedef struct {
   uint32_t size;
   uint32_t alignment;
@@ -109,7 +105,7 @@ typedef struct {
 typedef struct {
   IrOp op;
 
-  IrReg res;
+  IrReg result;
   IrReg arg1;
   IrReg arg2;
 
@@ -147,19 +143,12 @@ typedef struct {
 #define IR_VOID ((IrType){0})
 
 #define IR_INT(bytes, sign) ((IrType){.kind = IR_TYPE_INT, .size = (bytes), .is_signed = (sign)})
-#define IR_FLOAT(bytes) ((IrType){.kind = IR_TYPE_FLOAT, .size = (bytes), .is_signed = true})
+#define IR_FLOAT(bytes) ((IrType){.kind = IR_TYPE_FLOAT, .size = (bytes)})
 #define IR_PTR ((IrType){.kind = IR_TYPE_PTR, .size = 8})
 #define IR_AGG(agg_id) ((IrType){.kind = IR_TYPE_AGG, .agg = (agg_id)})
 
-#define IR_U8 IR_INT(1, false)
-#define IR_U16 IR_INT(2, false)
-#define IR_U32 IR_INT(4, false)
-#define IR_U64 IR_INT(8, false)
-#define IR_I8 IR_INT(1, true)
-#define IR_I16 IR_INT(2, true)
 #define IR_I32 IR_INT(4, true)
 #define IR_I64 IR_INT(8, true)
-#define IR_F32 IR_FLOAT(4)
 #define IR_F64 IR_FLOAT(8)
 
 // `count` consecutive values of one type, which can itself be an aggregate. An array is a single field; a slice has
@@ -186,12 +175,12 @@ typedef struct {
 typedef struct {
   const char *name;
   const uint8_t *bytes;
-  uint32_t size; // In bytes, without any terminator that bytes carries
+  uint32_t size; // In bytes
   uint32_t alignment;
 
   IrReloc *relocs; // In order of offset
 
-  bool is_const; // Read-only data
+  bool is_const; // A string literal; not emitted as read-only
   bool is_extern;
 } IrData;
 

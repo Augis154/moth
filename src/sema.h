@@ -27,7 +27,7 @@ typedef struct {
 } SymbolLocal;
 
 // A named entity, and the source of truth for what a name means. The AST points at its symbol and the symbol at its
-// type; only a struct type points back, so that its layout can be resolved when it is needed.
+// type; a symbol and a struct type also point back at their declaration, to be resolved on demand.
 struct Symbol_ {
   SymbolKind kind;
   uint32_t id;
@@ -42,7 +42,7 @@ struct Symbol_ {
 
   union {
     SymbolLocal local; // SYMBOL_LOCAL_VAR
-    AstDecl *decl;     // SYMBOL_FUNCTION and SYMBOL_TYPE: the declaration, NULL for a builtin type
+    AstDecl *decl;     // Every other kind: the declaration, NULL for a builtin type
   };
 };
 
@@ -61,7 +61,7 @@ typedef struct {
   uint32_t scope_start; // Index in `locals` where the current scope begins
   uint32_t scope_depth; // 0 is the global scope
 
-  AstDeclFunction *current_function;
+  AstDecl *current_function;
 
   uint32_t next_symbol_id;
   uint32_t loop_depth;

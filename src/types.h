@@ -55,7 +55,6 @@ typedef struct {
   uint32_t length;
 } TypeArray;
 
-// A field of a type: its name, its type and where it is in memory
 typedef struct {
   const char *name;
   Type *type;
@@ -66,7 +65,7 @@ typedef struct {
 typedef struct {
   TypeField *fields;
   uint32_t field_count;
-  Symbol *symbol; // The struct's declaration, which resolves its layout; NULL for a slice
+  AstDecl *decl; // Resolves the layout of a struct; NULL for a slice
 } TypeStruct;
 
 typedef struct {
@@ -101,9 +100,6 @@ struct Type_ {
 #define SLICE_PTR_FIELD(slice) SLICE_FIELD(slice, SLICE_PTR_INDEX)
 #define SLICE_LEN_FIELD(slice) SLICE_FIELD(slice, SLICE_LEN_INDEX)
 
-#define SLICE_PTR_TYPE(slice) (SLICE_PTR_FIELD(slice).type)
-#define SLICE_ELEM_TYPE(slice) (SLICE_PTR_TYPE(slice)->pointer.base_type)
-
 #define TYPE_EXTERN(kind, size, ident) extern Type *const type_##ident;
 TYPES_BUILTIN(TYPE_EXTERN)
 #undef TYPE_EXTERN
@@ -124,11 +120,11 @@ bool type_is_any_pointer(Type *type);
 bool type_is_array(Type *type);
 bool type_is_slice(Type *type);
 bool type_is_struct(Type *type);
-// An array, a slice or a raw pointer to sized elements: something that can be indexed and sliced
+// An array, a slice or a raw pointer to sized elements
 bool type_is_indexable(Type *type);
-// A struct or a slice: something with named fields
+// A struct or a slice
 bool type_has_fields(Type *type);
-// Values that are handled by the address of their storage instead of being loaded into a register
+// Values that are handled by their address instead of in a register
 bool type_is_aggregate(Type *type);
 
 // Compiler-internal types
@@ -146,9 +142,8 @@ bool type_is_complete(const Type *type);
 
 // Whether a value of the type can be stored; its layout does not have to be resolved
 bool type_has_storage(Type *type);
-// Whether methods can be declared on `type`: structs and the builtin scalar types
+// Structs and the builtin scalar types
 bool type_can_have_methods(Type *type);
-// Whether the integer with the given sign and magnitude is representable in the integer type `type`
 bool type_int_fits(Type *type, bool negative, uint64_t magnitude);
 // How diagnostics spell the type; internal types read as what they are (`integer literal`), not their identifier
 const char *type_display_name(Type *type);
@@ -166,21 +161,18 @@ bool type_can_widen_to(Type *from_type, Type *to_type);
 Type *type_common(Type *a, Type *b);
 
 // Building and deriving types; building the same type again gives the same `Type`
-// Builds the type `*base`
 Type *type_pointer_to(CompilationUnit *comp_unit, Type *base_type);
-// Builds the type `[*]base`
 Type *type_raw_pointer_to(CompilationUnit *comp_unit, Type *base_type);
-// Builds the type `[length]element`
 Type *type_array_of(CompilationUnit *comp_unit, Type *elem_type, uint32_t length);
-// Builds the type `[]element`
 Type *type_slice_of(CompilationUnit *comp_unit, Type *elem_type);
-// The element type of an array, a slice or a raw pointer
 Type *type_elem(Type *type);
+// The type that `.` looks in for a member: what a `*T` points to, or else the type itself
+Type *type_strip_pointer(Type *type);
 // The concrete type an untyped literal takes when nothing else decides it
 Type *type_default(Type *type);
 
 // Fields of a type
-// Finds the field `name` of `type`, a struct or a slice; false when it has none.
+// False when `type` has no field `name`
 bool type_find_field(Type *type, const char *name, TypeField *field);
 
 #endif // TYPES_H

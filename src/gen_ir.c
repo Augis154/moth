@@ -20,7 +20,7 @@ static inline IrFunction *get_current_function(IrGenContext *ctx) {
   return &ctx->module->functions[ctx->current_function_index];
 }
 
-// The id of the aggregate with these fields, added on first use. `alignment` always comes from the `Type` it lays out.
+// The id of the aggregate with these fields, added on first use; equal fields mean equal alignment.
 static IrAggId get_agg_id(IrGenContext *ctx, uint32_t alignment, const IrAggField *fields, uint32_t field_count) {
   IrModule *module = ctx->module;
 
@@ -53,56 +53,41 @@ static IrAggId get_agg_id(IrGenContext *ctx, uint32_t alignment, const IrAggFiel
   return (IrAggId){(uint32_t)da_len(module->aggregates) - 1};
 }
 
-// The id of the aggregate with the layout of array `type`; nested arrays are flattened.
-static IrAggId get_array_agg_id(IrGenContext *ctx, Type *type) {
-  assert(type_is_array(type) && "get_array_agg_id: type is not an array");
-
-  uint32_t count = 1;
-  Type *element = type;
-  while (type_is_array(element)) {
-    count *= element->array.length;
-    element = element->array.elem_type;
+static IrAggId get_type_agg_id(IrGenContext *ctx, Type *type) {
+  if (type_is_array(type)) {
+    IrAggField elements = {.type = get_ir_type(ctx, type->array.elem_type), .count = type->array.length};
+    return get_agg_id(ctx, type_alignment(type), &elements, 1);
   }
 
-  IrAggField field = {.type = get_ir_type(ctx, element), .count = count};
-  return get_agg_id(ctx, type_alignment(type), &field, 1);
-}
+  assert(type_has_fields(type) && "get_type_agg_id: type is not an aggregate");
 
-// The id of the aggregate with the layout of `type`, a struct or a slice: its fields, in order.
-static IrAggId get_fields_agg_id(IrGenContext *ctx, Type *type) {
-  assert(type_has_fields(type) && "get_fields_agg_id: type has no fields");
-
-  IrAggField *fields = NULL;
-
-  for (uint32_t i = 0; i < type->structure.field_count; i++) {
-    IrAggField field = {.type = get_ir_type(ctx, type->structure.fields[i].type), .count = 1};
-    da_append(fields, field);
+  uint32_t field_count = type->structure.field_count;
+  IrAggField *fields = arena_alloc(&ctx->arena, sizeof(IrAggField) * field_count);
+  for (uint32_t i = 0; i < field_count; i++) {
+    fields[i] = (IrAggField){.type = get_ir_type(ctx, type->structure.fields[i].type), .count = 1};
   }
 
-  IrAggId agg_id = get_agg_id(ctx, type_alignment(type), fields, da_len(fields));
-  da_free(fields);
-
-  return agg_id;
+  return get_agg_id(ctx, type_alignment(type), fields, field_count);
 }
 
-// The id of the read-only data item with these bytes and alignment, added on first use. Items with the same size and
-// contents are shared.
-static IrDataId get_data_id(IrGenContext *ctx, uint8_t *bytes, uint32_t size, uint32_t alignment) {
+// The id of the data item for a string literal, added on first use; it includes the zero byte after the text.
+static IrDataId get_string_data_id(IrGenContext *ctx, const char *data, uint32_t len) {
   IrModule *module = ctx->module;
+  uint32_t size = len + 1;
 
   // The table has no value for a missing key, so it holds the id plus one
-  uintptr_t found = (uintptr_t)st_get_len(&ctx->const_data, (const char *)bytes, size);
+  uintptr_t found = (uintptr_t)st_get_len(&ctx->const_data, data, size);
   if (found) {
     return (IrDataId){(uint32_t)(found - 1)};
   }
 
   uint32_t id = (uint32_t)da_len(module->data);
   char *name = arena_alloc(&ctx->arena, 16);
-  snprintf(name, 16, "data$%u", id);
+  snprintf(name, 16, "str.%u", id);
 
-  IrData data = {.name = name, .bytes = bytes, .size = size, .alignment = alignment, .is_const = true};
-  da_append(module->data, data);
-  st_set_len(&ctx->const_data, (const char *)bytes, size, (void *)((uintptr_t)id + 1));
+  IrData item = {.name = name, .bytes = (uint8_t *)data, .size = size, .alignment = 1, .is_const = true};
+  da_append(module->data, item);
+  st_set_len(&ctx->const_data, data, size, (void *)((uintptr_t)id + 1));
 
   return (IrDataId){id};
 }
@@ -112,30 +97,21 @@ static IrType get_ir_type(IrGenContext *ctx, Type *type) {
 
   switch (type->kind) {
   case TYPE_KIND_U8:
-    return IR_U8;
   case TYPE_KIND_U16:
-    return IR_U16;
   case TYPE_KIND_U32:
-    return IR_U32;
   case TYPE_KIND_U64:
-    return IR_U64;
+  case TYPE_KIND_BOOL:
+    return IR_INT(type->size, false);
 
   case TYPE_KIND_I8:
-    return IR_I8;
   case TYPE_KIND_I16:
-    return IR_I16;
   case TYPE_KIND_I32:
-    return IR_I32;
   case TYPE_KIND_I64:
-    return IR_I64;
-
-  case TYPE_KIND_BOOL:
-    return IR_INT(1, false);
+    return IR_INT(type->size, true);
 
   case TYPE_KIND_F32:
-    return IR_F32;
   case TYPE_KIND_F64:
-    return IR_F64;
+    return IR_FLOAT(type->size);
 
   case TYPE_KIND_UNTYPED_INT:
     return IR_I32;
@@ -149,10 +125,9 @@ static IrType get_ir_type(IrGenContext *ctx, Type *type) {
     return IR_PTR;
 
   case TYPE_KIND_ARRAY:
-    return IR_AGG(get_array_agg_id(ctx, type));
   case TYPE_KIND_SLICE:
   case TYPE_KIND_STRUCT:
-    return IR_AGG(get_fields_agg_id(ctx, type));
+    return IR_AGG(get_type_agg_id(ctx, type));
 
   case TYPE_KIND_ERROR:
   case TYPE_KIND_VOID:
@@ -161,12 +136,12 @@ static IrType get_ir_type(IrGenContext *ctx, Type *type) {
     return IR_VOID;
   }
 
-  return IR_I32;
+  UNREACHABLE("get_ir_type: unhandled type kind");
 }
 
 // Registers, labels and symbols
 
-// A new register of IR type `ir_type` in the current function; its id is its index in `reg_types`.
+// The id of a register is its index in `reg_types`.
 static IrReg new_reg(IrGenContext *ctx, IrType ir_type) {
   IrFunction *func = get_current_function(ctx);
   IrReg reg = {.id = (uint32_t)da_len(func->reg_types)};
@@ -176,16 +151,10 @@ static IrReg new_reg(IrGenContext *ctx, IrType ir_type) {
   return reg;
 }
 
-// A new register for a value of the Moth type `type`.
-static IrReg new_reg_for(IrGenContext *ctx, Type *type) {
-  return new_reg(ctx, get_ir_type(ctx, type));
-}
-
 static IrLabel new_label(IrGenContext *ctx) {
   return (IrLabel){.id = ctx->next_label++};
 }
 
-// Binds `sym` to the register that holds the address of its stack slot.
 static void bind_symbol_slot(IrGenContext *ctx, Symbol *sym, IrReg slot) {
   assert(sym != NULL && "cannot map NULL symbol");
   assert(sym->id < da_len(ctx->symbol_to_slot) && "symbol id outside the slot table");
@@ -194,7 +163,6 @@ static void bind_symbol_slot(IrGenContext *ctx, Symbol *sym, IrReg slot) {
   ctx->symbol_to_slot[sym->id] = slot;
 }
 
-// The address of the slot of `sym`.
 static IrReg get_symbol_slot(IrGenContext *ctx, Symbol *sym) {
   assert(sym != NULL && "cannot get NULL symbol");
   assert(sym->id < da_len(ctx->symbol_to_slot) && "symbol id outside the slot table");
@@ -213,20 +181,19 @@ static void bind_symbol_data(IrGenContext *ctx, Symbol *sym) {
   ctx->symbol_to_data[sym->id] = (IrDataId){(uint32_t)da_len(ctx->module->data)};
 }
 
-// The data item of the global `sym`.
-static IrDataId get_symbol_data(IrGenContext *ctx, Symbol *sym) {
+static IrDataId get_symbol_data_id(IrGenContext *ctx, Symbol *sym) {
   assert(sym != NULL && "cannot get NULL symbol");
   assert(sym->id < da_len(ctx->symbol_to_data) && "symbol id outside the data table");
 
-  IrDataId data = ctx->symbol_to_data[sym->id];
-  assert(ctx->module->data[data.id].name == sym->name && "symbol was never mapped to a data item");
+  IrDataId data_id = ctx->symbol_to_data[sym->id];
+  assert(ctx->module->data[data_id.id].name == sym->name && "symbol was never mapped to a data item");
 
-  return data;
+  return data_id;
 }
 
 // Low-level emitters
 
-// Appends an instruction to the current function; code after a jump or return is dropped until the next label.
+// Code after a jump or return is dropped until the next label.
 static void append_instr(IrGenContext *ctx, IrInstr instr) {
   if (instr.op == IR_OP_LABEL) {
     ctx->block_terminated = false;
@@ -244,96 +211,72 @@ static void append_instr(IrGenContext *ctx, IrInstr instr) {
   }
 }
 
-#define emit_ir_instr(ctx, ir_op, ...) append_instr(ctx, (IrInstr){.op = (ir_op), __VA_ARGS__})
+// Appends an instruction that defines a new register, and returns that register.
+static IrReg append_value(IrGenContext *ctx, IrType ir_type, IrInstr instr) {
+  instr.result = new_reg(ctx, ir_type);
+  append_instr(ctx, instr);
 
-static IrReg emit_int_const(IrGenContext *ctx, int64_t value, IrType ir_type) {
-  IrReg result = new_reg(ctx, ir_type);
-
-  emit_ir_instr(ctx, IR_OP_LOAD_INT, .res = result, .int_lit = value);
-
-  return result;
+  return instr.result;
 }
 
-// Reads a value of `type` from the address `addr`: a scalar is loaded, an aggregate is its address.
+// The arguments after the fixed ones name the fields of the instruction, such as `.arg1 = left`
+#define emit_ir_instr(ctx, ir_op, ...) append_instr(ctx, (IrInstr){.op = (ir_op), __VA_ARGS__})
+#define emit_ir_value(ctx, ir_op, ir_type, ...) append_value(ctx, ir_type, (IrInstr){.op = (ir_op), __VA_ARGS__})
+
+static IrReg emit_int_const(IrGenContext *ctx, int64_t value, IrType ir_type) {
+  return emit_ir_value(ctx, IR_OP_LOAD_INT, ir_type, .int_lit = value);
+}
+
+// An aggregate is not loaded: its value is its address.
 static IrReg emit_load(IrGenContext *ctx, IrReg addr, Type *type) {
   if (type_is_aggregate(type)) {
     return addr;
   }
 
-  IrReg value = new_reg_for(ctx, type);
-  emit_ir_instr(ctx, IR_OP_LOAD, .res = value, .arg1 = addr);
-
-  return value;
+  return emit_ir_value(ctx, IR_OP_LOAD, get_ir_type(ctx, type), .arg1 = addr);
 }
 
-// Writes `value` of `type` to the address `addr`: an aggregate is copied, a scalar stored.
-static void emit_store(IrGenContext *ctx, IrReg value, IrReg addr, Type *value_type) {
-  if (type_is_aggregate(value_type)) {
-    emit_ir_instr(ctx, IR_OP_MEMCPY, .arg1 = value, .arg2 = addr, .int_lit = type_size(value_type));
+static void emit_store(IrGenContext *ctx, IrReg value, IrReg addr, Type *type) {
+  if (type_is_aggregate(type)) {
+    emit_ir_instr(ctx, IR_OP_MEMCPY, .arg1 = value, .arg2 = addr, .int_lit = type_size(type));
     return;
   }
 
   emit_ir_instr(ctx, IR_OP_STORE, .arg1 = value, .arg2 = addr);
 }
 
-// The offset in bytes of `index` elements of `elem_size` bytes. The index is an i64.
-static IrReg emit_scaled_offset(IrGenContext *ctx, IrReg index, int64_t elem_size) {
-  if (elem_size == 1) {
-    return index;
-  }
-
-  IrReg size = emit_int_const(ctx, elem_size, IR_I64);
-  IrReg bytes = new_reg(ctx, IR_I64);
-
-  emit_ir_instr(ctx, IR_OP_MUL, .res = bytes, .arg1 = index, .arg2 = size);
-
-  return bytes;
-}
-
-// The address `byte_offset` bytes past `base`; an offset of 0 is `base` itself.
-static IrReg emit_addr_offset(IrGenContext *ctx, IrReg base, int64_t byte_offset) {
-  assert(base.id != IR_NULL_REG.id && "emit_addr_offset: base is NULL");
-  assert(byte_offset >= 0 && "emit_addr_offset: byte_offset is negative");
+static IrReg emit_const_offset_addr(IrGenContext *ctx, IrReg base, int64_t byte_offset) {
+  assert(base.id != IR_NULL_REG.id && "emit_const_offset_addr: base is NULL");
+  assert(byte_offset >= 0 && "emit_const_offset_addr: byte_offset is negative");
 
   if (byte_offset == 0) {
     return base;
   }
 
   IrReg offset = emit_int_const(ctx, byte_offset, IR_I64);
-  IrReg addr = new_reg(ctx, IR_PTR);
-
-  emit_ir_instr(ctx, IR_OP_ADD, .res = addr, .arg1 = base, .arg2 = offset);
-
-  return addr;
+  return emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = offset);
 }
 
-// The address of element `index` of the elements at `base`.
+// `index` is a register that holds an i64.
 static IrReg emit_elem_addr(IrGenContext *ctx, IrReg base, IrReg index, int64_t elem_size) {
   assert(base.id != IR_NULL_REG.id && "emit_elem_addr: base is NULL");
   assert(index.id != IR_NULL_REG.id && "emit_elem_addr: index is NULL");
   assert(elem_size > 0 && "emit_elem_addr: elements have no size");
 
-  IrReg offset = emit_scaled_offset(ctx, index, elem_size);
-  IrReg addr = new_reg(ctx, IR_PTR);
+  IrReg offset = index;
+  if (elem_size != 1) {
+    IrReg size = emit_int_const(ctx, elem_size, IR_I64);
+    offset = emit_ir_value(ctx, IR_OP_MUL, IR_I64, .arg1 = index, .arg2 = size);
+  }
 
-  emit_ir_instr(ctx, IR_OP_ADD, .res = addr, .arg1 = base, .arg2 = offset);
-
-  return addr;
+  return emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = offset);
 }
 
-// Loads the field of type `field_type` that is `field_offset` bytes into the aggregate at `object`.
-static IrReg emit_field_load(IrGenContext *ctx, IrReg object, uint32_t field_offset, Type *field_type) {
-  assert(object.id != IR_NULL_REG.id && "emit_field_load: object is NULL");
-
-  return emit_load(ctx, emit_addr_offset(ctx, object, field_offset), field_type);
+static IrReg emit_field_load(IrGenContext *ctx, IrReg object, TypeField field) {
+  return emit_load(ctx, emit_const_offset_addr(ctx, object, field.offset), field.type);
 }
 
-// Loads the pointer to the elements of the slice at `slice`.
-static IrReg emit_slice_ptr(IrGenContext *ctx, IrReg slice, Type *slice_type) {
-  return emit_field_load(ctx, slice, SLICE_PTR_FIELD(slice_type).offset, type_void_ptr);
-}
-
-// Stores `value` into `count` consecutive elements at `base`; `count` must be at least 1.
+// `count` must be at least 1, so the loop is tested at the bottom.
 static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_type, uint32_t count) {
   uint32_t elem_size = type_size(elem_type);
 
@@ -345,33 +288,27 @@ static void emit_fill(IrGenContext *ctx, IrReg base, IrReg value, Type *elem_typ
   IrReg size = emit_int_const(ctx, elem_size, IR_I64);
   IrReg total = emit_int_const(ctx, (int64_t)count * elem_size, IR_I64);
 
-  // The count is at least 1, so the loop is tested at the bottom
-  IrReg end = new_reg(ctx, IR_PTR);
-  emit_ir_instr(ctx, IR_OP_ADD, .res = end, .arg1 = base, .arg2 = total);
+  IrReg end = emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = total);
 
-  IrReg addr = new_reg(ctx, IR_PTR);
-  emit_ir_instr(ctx, IR_OP_COPY, .res = addr, .arg1 = base);
+  IrReg addr = emit_ir_value(ctx, IR_OP_COPY, IR_PTR, .arg1 = base);
 
-  IrLabel loop_start = new_label(ctx);
-  IrLabel loop_end = new_label(ctx);
+  IrLabel start_label = new_label(ctx);
+  IrLabel end_label = new_label(ctx);
 
-  emit_ir_instr(ctx, IR_OP_LABEL, .target = loop_start);
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = start_label);
   emit_store(ctx, value, addr, elem_type);
 
-  // ptr += elem_size, repeating while ptr < end
-  IrReg next_addr = new_reg(ctx, IR_PTR);
-  emit_ir_instr(ctx, IR_OP_ADD, .res = next_addr, .arg1 = addr, .arg2 = size);
-  emit_ir_instr(ctx, IR_OP_COPY, .res = addr, .arg1 = next_addr);
+  // addr += elem_size, repeating while addr < end
+  IrReg next_addr = emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = addr, .arg2 = size);
+  emit_ir_instr(ctx, IR_OP_COPY, .result = addr, .arg1 = next_addr);
 
-  IrReg condition = new_reg(ctx, IR_I32);
-  emit_ir_instr(ctx, IR_OP_CMP_LT, .res = condition, .arg1 = addr, .arg2 = end);
-  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = loop_start, .target_false = loop_end);
+  IrReg condition = emit_ir_value(ctx, IR_OP_CMP_LT, IR_I32, .arg1 = addr, .arg2 = end);
+  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = start_label, .target_false = end_label);
 
-  emit_ir_instr(ctx, IR_OP_LABEL, .target = loop_end);
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
 }
 
-// Zeroes a value of `type` at `base` with stores as wide as its alignment allows; the size of a type is a multiple
-// of its alignment.
+// Zeroes a value with stores as wide as its alignment allows; its size is a multiple of its alignment.
 static void emit_zero(IrGenContext *ctx, IrReg base, Type *type) {
   Type *unit_type = type_alignment(type) >= 8   ? type_i64
                     : type_alignment(type) >= 4 ? type_i32
@@ -382,13 +319,13 @@ static void emit_zero(IrGenContext *ctx, IrReg base, Type *type) {
   emit_fill(ctx, base, zero, unit_type, type_size(type) / type_size(unit_type));
 }
 
-// Reserves an entry-block stack slot for a value of `type`; the address is typed as the aggregate if it is one.
+// Reserves a stack slot in the entry block and returns its address.
 static IrReg queue_entry_alloc(IrGenContext *ctx, Type *type) {
-  IrReg slot = new_reg(ctx, type_is_aggregate(type) ? get_ir_type(ctx, type) : IR_PTR);
+  IrReg slot = new_reg(ctx, IR_PTR);
 
   IrInstr alloc_instr = {
     .op = IR_OP_ALLOC,
-    .res = slot,
+    .result = slot,
     .alloc = {.size = type_size(type), .alignment = type_alignment(type)},
   };
   da_append(ctx->entry_allocs, alloc_instr);
@@ -396,7 +333,7 @@ static IrReg queue_entry_alloc(IrGenContext *ctx, Type *type) {
   return slot;
 }
 
-// Builds a slice of type `slice_type` in a new stack slot from its data pointer and length; yields the slot's address.
+// Builds a slice in a new stack slot and returns its address.
 static IrReg emit_slice_value(IrGenContext *ctx, Type *slice_type, IrReg ptr, IrReg len) {
   assert(type_is_slice(slice_type) && "emit_slice_value: type is not a slice");
   assert(ptr.id != IR_NULL_REG.id && "emit_slice_value: ptr is NULL");
@@ -407,7 +344,7 @@ static IrReg emit_slice_value(IrGenContext *ctx, Type *slice_type, IrReg ptr, Ir
   emit_ir_instr(ctx, IR_OP_STORE, .arg1 = ptr, .arg2 = slice_addr);
 
   uint32_t slice_len_offset = SLICE_LEN_FIELD(slice_type).offset;
-  IrReg len_addr = emit_addr_offset(ctx, slice_addr, slice_len_offset);
+  IrReg len_addr = emit_const_offset_addr(ctx, slice_addr, slice_len_offset);
   emit_ir_instr(ctx, IR_OP_STORE, .arg1 = len, .arg2 = len_addr);
 
   return slice_addr;
@@ -415,61 +352,30 @@ static IrReg emit_slice_value(IrGenContext *ctx, Type *slice_type, IrReg ptr, Ir
 
 // Conversions
 
-// Returns `reg` with the IR type `ir_type`, copying it to a new register only when the type differs.
-static IrReg retype_reg(IrGenContext *ctx, IrReg reg, IrType ir_type) {
-  if (ir_type_equals(get_current_function(ctx)->reg_types[reg.id], ir_type)) {
-    return reg;
-  }
-
-  IrReg result = new_reg(ctx, ir_type);
-
-  emit_ir_instr(ctx, IR_OP_COPY, .res = result, .arg1 = reg);
-
-  return result;
-}
-
-// IR op that converts a value of IR type `from_ir_type` to IR type `to_ir_type`.
+// Neither type can be an aggregate.
 static IrOp conversion_op(IrType from_ir_type, IrType to_ir_type) {
-  // Pointers, aggregates (their address) and i64 have the same representation; only the register's type changes.
-  bool from_wide = from_ir_type.kind == IR_TYPE_PTR || from_ir_type.kind == IR_TYPE_AGG ||
-                   (from_ir_type.kind == IR_TYPE_INT && from_ir_type.size == 8);
-  bool to_wide = to_ir_type.kind == IR_TYPE_PTR || to_ir_type.kind == IR_TYPE_AGG ||
-                 (to_ir_type.kind == IR_TYPE_INT && to_ir_type.size == 8);
-  if (from_wide && to_wide) return IR_OP_COPY;
-
-  bool from_float = ir_type_is_float(from_ir_type);
-  bool to_float = ir_type_is_float(to_ir_type);
-
-  if (!from_float && !to_float) {
-    if (from_ir_type.size <= 4 && to_ir_type.size <= 4) {
-      bool needs_extend =
-        to_ir_type.size < 4 && (from_ir_type.size > to_ir_type.size || from_ir_type.is_signed != to_ir_type.is_signed);
-      return needs_extend ? IR_OP_TRUNC : IR_OP_COPY;
-    }
-
-    if (from_ir_type.size >= to_ir_type.size) return IR_OP_TRUNC;
-    return from_ir_type.is_signed ? IR_OP_SEXT : IR_OP_ZEXT;
+  if (ir_type_is_float(to_ir_type)) {
+    if (!ir_type_is_float(from_ir_type)) return IR_OP_ITOF;
+    return from_ir_type.size < to_ir_type.size ? IR_OP_FEXT : IR_OP_FTRUNC;
   }
+  if (ir_type_is_float(from_ir_type)) return IR_OP_FTOI;
 
-  if (!from_float) return IR_OP_ITOF;
-  if (to_float) return from_ir_type.size < to_ir_type.size ? IR_OP_FEXT : IR_OP_FTRUNC;
-  return IR_OP_FTOI;
+  // Integers and pointers; up to 32 bits they share a register width, which already holds the extended value
+  if (from_ir_type.size <= 4 && to_ir_type.size > 4) return from_ir_type.is_signed ? IR_OP_SEXT : IR_OP_ZEXT;
+  return from_ir_type.size > to_ir_type.size || from_ir_type.is_signed != to_ir_type.is_signed ? IR_OP_TRUNC
+                                                                                               : IR_OP_COPY;
 }
 
-// Converts the array at `array_addr` to a slice that points at it and has the array's length.
 static IrReg emit_array_to_slice(IrGenContext *ctx, IrReg array_addr, Type *array_type, Type *slice_type) {
   assert(type_is_array(array_type) && "emit_array_to_slice: type is not an array");
   assert(type_is_slice(slice_type) && "emit_array_to_slice: target type is not a slice");
   assert(type_equals(type_elem(array_type), type_elem(slice_type)) && "emit_array_to_slice: element types differ");
 
-  // The data pointer is stored as a scalar, so the address cannot be typed as the aggregate
-  IrReg ptr = retype_reg(ctx, array_addr, IR_PTR);
   IrReg len = emit_int_const(ctx, array_type->array.length, IR_I64);
 
-  return emit_slice_value(ctx, slice_type, ptr, len);
+  return emit_slice_value(ctx, slice_type, array_addr, len);
 }
 
-// Converts `value` from `from_type` to `to_type`; the same IR type needs no instruction.
 static IrReg emit_cast_if_needed(IrGenContext *ctx, IrReg value, Type *from_type, Type *to_type) {
   IrType from_ir_type = get_ir_type(ctx, from_type);
   IrType to_ir_type = get_ir_type(ctx, to_type);
@@ -482,13 +388,14 @@ static IrReg emit_cast_if_needed(IrGenContext *ctx, IrReg value, Type *from_type
     return emit_array_to_slice(ctx, value, from_type, to_type);
   }
 
+  // The address of an array is already the pointer to its elements
+  if (type_is_array(from_type)) {
+    return value;
+  }
+
   assert(!ir_type_is_void(from_ir_type) && !ir_type_is_void(to_ir_type) && "cast between non-value types");
 
-  IrReg result = new_reg_for(ctx, to_type);
-
-  emit_ir_instr(ctx, conversion_op(from_ir_type, to_ir_type), .res = result, .arg1 = value);
-
-  return result;
+  return emit_ir_value(ctx, conversion_op(from_ir_type, to_ir_type), to_ir_type, .arg1 = value);
 }
 
 // Expression handling
@@ -503,9 +410,6 @@ static IrOp get_unary_ir_op(UnaryOp op) {
     return IR_OP_NOT;
   case UNOP_BIT_NOT:
     return IR_OP_BIT_NOT;
-
-  case UNOP_COUNT:
-    UNREACHABLE("get_unary_ir_op: UNOP_COUNT is not a valid operator");
   }
 
   UNREACHABLE("get_unary_ir_op: unhandled unary operator");
@@ -547,43 +451,31 @@ static IrOp get_binary_ir_op(BinaryOp op) {
     return IR_OP_SHL;
   case BINOP_SHR:
     return IR_OP_SHR;
-
-  case BINOP_COUNT:
-    UNREACHABLE("get_binary_ir_op: BINOP_COUNT is not a valid operator");
   }
 
   UNREACHABLE("get_binary_ir_op: unhandled binary operator");
 }
 
-// The id of the data item for a string literal: its `len` bytes and the zero byte that follows them. `data` must be
-// NUL-terminated, as strings from the intern table are.
-static IrDataId get_string_data_id(IrGenContext *ctx, const char *data, uint32_t len) {
-  return get_data_id(ctx, (uint8_t *)data, len + 1, 1);
-}
-
-// Yields a slice of the string's data and its length, which does not count the terminating zero byte.
+// The length does not count the terminating zero byte.
 static IrReg emit_constant_string(IrGenContext *ctx, const AstExprLiteral *constant, Type *type) {
   const char *data = constant->string_value.data;
   uint32_t length = constant->string_value.length;
 
   IrDataId data_id = get_string_data_id(ctx, data, length);
 
-  IrReg ptr = new_reg_for(ctx, type_void_ptr);
-  emit_ir_instr(ctx, IR_OP_GLOBAL_ADDR, .res = ptr, .data = data_id);
+  IrReg ptr = emit_ir_value(ctx, IR_OP_GLOBAL_ADDR, IR_PTR, .data = data_id);
 
   IrReg len = emit_int_const(ctx, length, IR_I64);
 
   return emit_slice_value(ctx, type, ptr, len);
 }
 
-// The value of an integer, character, bool or null literal.
-static int64_t literal_int_value(const AstExprLiteral *literal_expr) {
-  switch (literal_expr->kind) {
+static int64_t literal_int_value(const AstExprLiteral *literal) {
+  switch (literal->kind) {
   case AST_LITERAL_INT:
-    return (int64_t)(literal_expr->int_value.negative ? 0 - literal_expr->int_value.magnitude
-                                                      : literal_expr->int_value.magnitude);
+    return (int64_t)(literal->int_value.negative ? 0 - literal->int_value.magnitude : literal->int_value.magnitude);
   case AST_LITERAL_CHAR:
-    return literal_expr->code_point;
+    return literal->code_point;
   case AST_LITERAL_TRUE:
     return 1;
   case AST_LITERAL_FALSE:
@@ -600,46 +492,27 @@ static int64_t literal_int_value(const AstExprLiteral *literal_expr) {
   UNREACHABLE("literal_int_value: unhandled literal kind");
 }
 
-// The value of a float literal, or of an integer literal that takes a float type.
-static double literal_float_value(const AstExprLiteral *literal_expr) {
-  if (literal_expr->kind == AST_LITERAL_FLOAT) return literal_expr->float_value;
-
-  if (literal_expr->kind == AST_LITERAL_INT) {
-    double magnitude = (double)literal_expr->int_value.magnitude;
-    return literal_expr->int_value.negative ? -magnitude : magnitude;
-  }
-
-  return (double)literal_int_value(literal_expr);
-}
-
-// Emits a constant value of `type`: a number, character or bool in a register; a string is a slice of data.
 static IrReg emit_constant(IrGenContext *ctx, const AstExprLiteral *constant, Type *type) {
   if (constant->kind == AST_LITERAL_STRING) {
     return emit_constant_string(ctx, constant, type);
   }
 
-  IrReg result = new_reg_for(ctx, type);
+  IrType ir_type = get_ir_type(ctx, type);
 
-  if (ir_type_is_float(get_ir_type(ctx, type))) {
-    emit_ir_instr(ctx, IR_OP_LOAD_FLOAT, .res = result, .float_lit = literal_float_value(constant));
-  } else {
-    emit_ir_instr(ctx, IR_OP_LOAD_INT, .res = result, .int_lit = literal_int_value(constant));
+  if (constant->kind == AST_LITERAL_FLOAT) {
+    return emit_ir_value(ctx, IR_OP_LOAD_FLOAT, ir_type, .float_lit = constant->float_value);
   }
 
-  return result;
+  return emit_int_const(ctx, literal_int_value(constant), ir_type);
 }
 
-// Yields the address of the data item of a global.
 static IrReg emit_global_addr(IrGenContext *ctx, Symbol *sym) {
-  IrReg addr = type_is_aggregate(sym->type) ? new_reg_for(ctx, sym->type) : new_reg(ctx, IR_PTR);
-  emit_ir_instr(ctx, IR_OP_GLOBAL_ADDR, .res = addr, .data = get_symbol_data(ctx, sym));
-
-  return addr;
+  return emit_ir_value(ctx, IR_OP_GLOBAL_ADDR, IR_PTR, .data = get_symbol_data_id(ctx, sym));
 }
 
-// Builds `[a, b, ...]` in a new stack slot, storing each element at its offset, and yields the slot's address.
+// Builds the array in a new stack slot and returns its address.
 static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
-  AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
+  AstExprArrayLiteral *array_literal = &expr->expr_array_literal;
 
   Type *array_type = expr->type;
   uint32_t length = array_type->array.length;
@@ -649,26 +522,26 @@ static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
 
   IrReg array_addr = queue_entry_alloc(ctx, array_type);
 
-  if (array_literal_expr->is_repeat) {
+  if (array_literal->is_repeat) {
 
-    IrReg value = emit_expr(ctx, array_literal_expr->repeat.value);
+    IrReg value = emit_expr(ctx, array_literal->repeat.value);
     emit_fill(ctx, array_addr, value, elem_type, length);
 
     return array_addr;
   }
 
-  uint32_t element_count = array_literal_expr->list.element_count;
+  uint32_t element_count = array_literal->list.element_count;
 
   if (element_count < array_type->array.length) {
     emit_zero(ctx, array_addr, array_type);
   }
 
   for (uint32_t i = 0; i < element_count; i++) {
-    AstArrayElement *element = &array_literal_expr->list.elements[i];
+    AstArrayElement *element = &array_literal->list.elements[i];
     IrReg value = emit_expr(ctx, element->value);
 
     int64_t byte_offset = (int64_t)element->index * elem_size;
-    IrReg elem_addr = emit_addr_offset(ctx, array_addr, byte_offset);
+    IrReg elem_addr = emit_const_offset_addr(ctx, array_addr, byte_offset);
 
     emit_store(ctx, value, elem_addr, elem_type);
   }
@@ -676,9 +549,9 @@ static IrReg emit_expr_array_literal(IrGenContext *ctx, AstExpr *expr) {
   return array_addr;
 }
 
-// Builds a struct literal in a new stack slot and yields its address. A field it does not list is zero.
+// Builds the struct in a new stack slot and returns its address; an omitted field is zero.
 static IrReg emit_expr_struct_literal(IrGenContext *ctx, AstExpr *expr) {
-  AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
+  AstExprStructLiteral *struct_literal = &expr->expr_struct_literal;
 
   Type *struct_type = expr->type;
 
@@ -688,17 +561,16 @@ static IrReg emit_expr_struct_literal(IrGenContext *ctx, AstExpr *expr) {
   emit_zero(ctx, struct_addr, struct_type);
 
   // In the order sema lists them: the defaults, then the written fields
-  for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
-    AstExprStructLiteralField *field = &struct_literal_expr->fields[i];
+  for (uint32_t i = 0; i < struct_literal->field_count; i++) {
+    AstExprStructLiteralField *field = &struct_literal->fields[i];
     IrReg value = emit_expr(ctx, field->value);
-    IrReg field_addr = emit_addr_offset(ctx, struct_addr, field->offset);
+    IrReg field_addr = emit_const_offset_addr(ctx, struct_addr, field->offset);
     emit_store(ctx, value, field_addr, field->value->type);
   }
 
   return struct_addr;
 }
 
-// The address of `target[index]`.
 static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr *index_expr) {
   IrReg target = emit_expr(ctx, target_expr);
   IrReg index = emit_expr(ctx, index_expr);
@@ -706,19 +578,17 @@ static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr 
   Type *target_type = target_expr->type;
 
   if (type_is_slice(target_type)) {
-    target = emit_slice_ptr(ctx, target, target_type);
+    target = emit_field_load(ctx, target, SLICE_PTR_FIELD(target_type));
   }
 
   return emit_elem_addr(ctx, target, index, type_size(type_elem(target_type)));
 }
 
-// The address of a place: the slot of a variable, the pointer of `p.*`, the element of `xs[i]` or the field of `s.f`.
-// The object of `s.f` need not be assignable, as in `make().f`.
+// The address of a variable, `p.*`, `xs[i]` or `s.f`, whose object need not be assignable, as in `make().f`.
 static IrReg emit_place_addr(IrGenContext *ctx, AstExpr *expr) {
   switch (expr->kind) {
   case AST_EXPR_IDENTIFIER: {
     Symbol *sym = expr->expr_identifier.symbol;
-
     return sym->kind == SYMBOL_GLOBAL_VAR ? emit_global_addr(ctx, sym) : get_symbol_slot(ctx, sym);
   }
 
@@ -730,8 +600,7 @@ static IrReg emit_place_addr(IrGenContext *ctx, AstExpr *expr) {
 
   case AST_EXPR_MEMBER: {
     IrReg object = emit_expr(ctx, expr->expr_member.object);
-
-    return emit_addr_offset(ctx, object, expr->expr_member.offset);
+    return emit_const_offset_addr(ctx, object, expr->expr_member.offset);
   }
 
   default:
@@ -739,58 +608,48 @@ static IrReg emit_place_addr(IrGenContext *ctx, AstExpr *expr) {
   }
 }
 
-// `&x` is the address of the place `x`.
-static IrReg emit_expr_addr_of(IrGenContext *ctx, AstExpr *expr) {
-  assert(expr && "emit_expr_addr_of: expr is NULL");
-
-  return retype_reg(ctx, emit_place_addr(ctx, expr->expr_addr_of.operand), IR_PTR);
-}
-
-// Emits `xs[start:end]` for an array, a slice or a `[*]T`; a missing start is 0 and a missing end is the length.
+// A missing start is 0 and a missing end is the length.
 static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_slice: expr is NULL");
 
-  AstExprSlice *slice_expr = &expr->expr_slice;
+  AstExprSlice *slice = &expr->expr_slice;
 
   Type *slice_type = expr->type;
-  Type *target_type = slice_expr->target->type;
+  Type *target_type = slice->target->type;
   assert(type_is_indexable(target_type) && "sema allows only indexable types to be sliced");
 
   bool is_array = type_is_array(target_type);
 
-  IrReg target = emit_expr(ctx, slice_expr->target);
+  IrReg target = emit_expr(ctx, slice->target);
   IrReg data = target;
 
   if (type_is_slice(target_type)) {
-    data = emit_slice_ptr(ctx, target, target_type);
+    data = emit_field_load(ctx, target, SLICE_PTR_FIELD(target_type));
   }
 
-  IrReg start = slice_expr->start ? emit_expr(ctx, slice_expr->start) : emit_int_const(ctx, 0, IR_I64);
+  IrReg start = slice->start ? emit_expr(ctx, slice->start) : emit_int_const(ctx, 0, IR_I64);
 
   IrReg end;
-  if (slice_expr->end) {
-    end = emit_expr(ctx, slice_expr->end);
+  if (slice->end) {
+    end = emit_expr(ctx, slice->end);
   } else if (is_array) {
     end = emit_int_const(ctx, target_type->array.length, IR_I64);
   } else {
-    uint32_t slice_len_offset = SLICE_LEN_FIELD(target_type).offset;
-    end = emit_field_load(ctx, target, slice_len_offset, type_i64);
+    end = emit_field_load(ctx, target, SLICE_LEN_FIELD(target_type));
   }
 
   IrReg base = emit_elem_addr(ctx, data, start, type_size(type_elem(slice_type)));
 
-  IrReg len = new_reg(ctx, IR_I64);
-  emit_ir_instr(ctx, IR_OP_SUB, .res = len, .arg1 = end, .arg2 = start);
+  IrReg len = emit_ir_value(ctx, IR_OP_SUB, IR_I64, .arg1 = end, .arg2 = start);
 
   return emit_slice_value(ctx, slice_type, base, len);
 }
 
-// Reads `object.member`. The length of an array is not stored, so its object is only evaluated for its side effects.
+// The length of an array is not stored, so its object is only evaluated for its side effects.
 static IrReg emit_expr_member(IrGenContext *ctx, AstExpr *expr) {
   AstExpr *object_expr = expr->expr_member.object;
 
-  Type *object_type = object_expr->type;
-  if (type_is_pointer(object_type)) object_type = object_type->pointer.base_type;
+  Type *object_type = type_strip_pointer(object_expr->type);
 
   if (type_is_array(object_type)) {
     emit_expr(ctx, object_expr);
@@ -800,56 +659,51 @@ static IrReg emit_expr_member(IrGenContext *ctx, AstExpr *expr) {
   return emit_load(ctx, emit_place_addr(ctx, expr), expr->type);
 }
 
-// Emits a call with its argument registers; the result register has the callee's return type.
-// An argument's ABI type comes from its register, so an aggregate address has to be typed as the aggregate
-static IrReg emit_call_arg(IrGenContext *ctx, AstExpr *expr) {
-  IrReg value = emit_expr(ctx, expr);
-  return retype_reg(ctx, value, get_ir_type(ctx, expr->type));
-}
-
 static IrReg emit_expr_call(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_call: expr is NULL");
 
-  AstExprCall *call_expr = &expr->expr_call;
+  AstExprCall *call = &expr->expr_call;
 
-  Symbol *callee_sym = call_expr->symbol;
+  Symbol *callee_sym = call->symbol;
   assert(callee_sym && "emit_expr_call: sema did not resolve the callee");
 
   const TypeFunction *func_type = &callee_sym->type->function;
 
-  IrReg *args = arena_alloc(&ctx->arena, sizeof(IrReg) * call_expr->arg_count);
+  IrReg *args = arena_alloc(&ctx->arena, sizeof(IrReg) * call->arg_count);
 
-  for (uint32_t i = 0; i < call_expr->arg_count; i++) {
-    args[i] = emit_call_arg(ctx, call_expr->args[i]);
+  for (uint32_t i = 0; i < call->arg_count; i++) {
+    AstExpr *arg_expr = call->args[i];
+
+    args[i] = emit_expr(ctx, arg_expr);
+
+    // The ABI type of an argument comes from its register, so an aggregate address has to be typed as the aggregate
+    if (type_is_aggregate(arg_expr->type)) {
+      args[i] = emit_ir_value(ctx, IR_OP_COPY, get_ir_type(ctx, arg_expr->type), .arg1 = args[i]);
+    }
   }
 
-  IrReg result = new_reg_for(ctx, expr->type);
+  IrReg result = emit_ir_value(ctx,
+                               IR_OP_CALL,
+                               get_ir_type(ctx, expr->type),
+                               .call = {
+                                 .callee = callee_sym->name,
+                                 .args = args,
+                                 .arg_count = call->arg_count,
+                                 .is_variadic = func_type->is_variadic,
+                                 .fixed_count = func_type->param_count,
+                               });
 
-  emit_ir_instr(ctx,
-                IR_OP_CALL,
-                .res = result,
-                .call = {
-                  .callee = callee_sym->name,
-                  .args = args,
-                  .arg_count = call_expr->arg_count,
-                  .is_variadic = func_type->is_variadic,
-                  .fixed_count = func_type->param_count,
-                });
-
-  return result;
+  // Outside of calls, the address of an aggregate is a plain pointer
+  return type_is_aggregate(expr->type) ? emit_ir_value(ctx, IR_OP_COPY, IR_PTR, .arg1 = result) : result;
 }
 
 static IrReg emit_expr_unary(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_unary: expr is NULL");
 
-  AstExprUnary *unary_expr = &expr->expr_unary;
+  AstExprUnary *unary = &expr->expr_unary;
 
-  IrReg operand = emit_expr(ctx, unary_expr->operand);
-  IrReg result = new_reg_for(ctx, expr->type);
-
-  emit_ir_instr(ctx, get_unary_ir_op(unary_expr->op), .res = result, .arg1 = operand);
-
-  return result;
+  IrReg operand = emit_expr(ctx, unary->operand);
+  return emit_ir_value(ctx, get_unary_ir_op(unary->op), get_ir_type(ctx, expr->type), .arg1 = operand);
 }
 
 // `ptr +- int` moves by whole elements and `ptr - ptr` counts them, so offsets are scaled by the pointee size.
@@ -862,35 +716,24 @@ static IrReg emit_pointer_arithmetic(IrGenContext *ctx, BinaryOp op, IrReg left,
   int64_t elem_size = type_size(ptr_type->pointer.base_type);
 
   if (left_is_ptr && right_is_ptr) {
-    IrReg bytes = new_reg(ctx, IR_I64);
-
-    emit_ir_instr(ctx, IR_OP_SUB, .res = bytes, .arg1 = left, .arg2 = right);
+    IrReg bytes = emit_ir_value(ctx, IR_OP_SUB, IR_I64, .arg1 = left, .arg2 = right);
 
     if (elem_size == 1) {
       return bytes;
     }
 
     IrReg size = emit_int_const(ctx, elem_size, IR_I64);
-    IrReg count = new_reg(ctx, IR_I64);
-
-    emit_ir_instr(ctx, IR_OP_DIV, .res = count, .arg1 = bytes, .arg2 = size);
-
-    return count;
+    return emit_ir_value(ctx, IR_OP_DIV, IR_I64, .arg1 = bytes, .arg2 = size);
   }
 
   IrReg ptr = left_is_ptr ? left : right;
   IrReg offset = left_is_ptr ? right : left;
 
-  offset = emit_scaled_offset(ctx, offset, elem_size);
+  if (op == BINOP_SUB) offset = emit_ir_value(ctx, IR_OP_NEGATE, IR_I64, .arg1 = offset);
 
-  IrReg result = new_reg(ctx, IR_PTR);
-
-  emit_ir_instr(ctx, get_binary_ir_op(op), .res = result, .arg1 = ptr, .arg2 = offset);
-
-  return result;
+  return emit_elem_addr(ctx, ptr, offset, elem_size);
 }
 
-// Applies `op` to two values, giving a value of `result_type`.
 static IrReg emit_binary_op(IrGenContext *ctx, BinaryOp op, IrReg left, Type *left_type, IrReg right, Type *right_type,
                             Type *result_type) {
   bool is_additive = op == BINOP_ADD || op == BINOP_SUB;
@@ -898,60 +741,43 @@ static IrReg emit_binary_op(IrGenContext *ctx, BinaryOp op, IrReg left, Type *le
     return emit_pointer_arithmetic(ctx, op, left, left_type, right, right_type);
   }
 
-  IrReg result = new_reg_for(ctx, result_type);
-
-  emit_ir_instr(ctx, get_binary_ir_op(op), .res = result, .arg1 = left, .arg2 = right);
-
-  return result;
+  return emit_ir_value(ctx, get_binary_ir_op(op), get_ir_type(ctx, result_type), .arg1 = left, .arg2 = right);
 }
 
 static IrReg emit_expr_binary(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_binary: expr is NULL");
 
-  AstExprBinary *binary_expr = &expr->expr_binary;
+  AstExprBinary *binary = &expr->expr_binary;
 
-  IrReg left = emit_expr(ctx, binary_expr->left);
-  IrReg right = emit_expr(ctx, binary_expr->right);
+  IrReg left = emit_expr(ctx, binary->left);
+  IrReg right = emit_expr(ctx, binary->right);
 
-  return emit_binary_op(
-    ctx, binary_expr->op, left, binary_expr->left->type, right, binary_expr->right->type, expr->type);
+  return emit_binary_op(ctx, binary->op, left, binary->left->type, right, binary->right->type, expr->type);
 }
 
 // `&&` and `||` evaluate the right operand only when the left one does not decide the result.
 static IrReg emit_expr_logical(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_logical: expr is NULL");
 
-  AstExprLogical *logical_expr = &expr->expr_logical;
-
-  LogicalOp op = logical_expr->op;
+  AstExprLogical *logical = &expr->expr_logical;
 
   IrLabel right_label = new_label(ctx);
   IrLabel end_label = new_label(ctx);
-  IrReg result = new_reg_for(ctx, expr->type);
+  IrReg result = new_reg(ctx, get_ir_type(ctx, expr->type));
 
-  IrReg left = emit_expr(ctx, logical_expr->left);
+  IrReg left = emit_expr(ctx, logical->left);
 
-  emit_ir_instr(ctx, IR_OP_COPY, .res = result, .arg1 = left);
+  emit_ir_instr(ctx, IR_OP_COPY, .result = result, .arg1 = left);
 
-  switch (op) {
-  case LOGIC_OR: {
-    emit_ir_instr(ctx, IR_OP_JZ, .arg1 = result, .target_true = right_label, .target_false = end_label);
-    break;
-  }
-  case LOGIC_AND: {
-    emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = result, .target_true = right_label, .target_false = end_label);
-    break;
-  }
-
-  default:
-    UNREACHABLE("emit_expr_logical: unhandled logical operator");
-  }
+  IrLabel true_label = logical->op == LOGIC_OR ? end_label : right_label;
+  IrLabel false_label = logical->op == LOGIC_OR ? right_label : end_label;
+  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = result, .target_true = true_label, .target_false = false_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = right_label);
 
-  IrReg right = emit_expr(ctx, logical_expr->right);
+  IrReg right = emit_expr(ctx, logical->right);
 
-  emit_ir_instr(ctx, IR_OP_COPY, .res = result, .arg1 = right);
+  emit_ir_instr(ctx, IR_OP_COPY, .result = result, .arg1 = right);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
 
@@ -967,23 +793,21 @@ static IrReg emit_expr_cast(IrGenContext *ctx, AstExpr *expr) {
   return emit_cast_if_needed(ctx, operand, operand_expr->type, expr->type);
 }
 
-// Stores the value through the address of the target and yields it. A compound assignment combines it with the
-// current value first.
 static IrReg emit_expr_assign(IrGenContext *ctx, AstExpr *expr) {
   assert(expr && "emit_expr_assign: expr is NULL");
 
-  AstExprAssign *assign_expr = &expr->expr_assign;
+  AstExprAssign *assign = &expr->expr_assign;
 
-  AstExpr *target_expr = assign_expr->target;
-  AstExpr *value_expr = assign_expr->value;
+  AstExpr *target_expr = assign->target;
+  AstExpr *value_expr = assign->value;
 
   IrReg target_addr = emit_place_addr(ctx, target_expr);
   IrReg value = emit_expr(ctx, value_expr);
 
   Type *target_type = target_expr->type;
-  if (assign_expr->is_compound) {
+  if (assign->is_compound) {
     IrReg current = emit_load(ctx, target_addr, target_type);
-    value = emit_binary_op(ctx, assign_expr->compound_op, current, target_type, value, value_expr->type, target_type);
+    value = emit_binary_op(ctx, assign->compound_op, current, target_type, value, value_expr->type, target_type);
   }
 
   emit_store(ctx, value, target_addr, target_type);
@@ -1017,7 +841,7 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
     return emit_expr_struct_literal(ctx, expr);
 
   case AST_EXPR_ADDR_OF:
-    return emit_expr_addr_of(ctx, expr);
+    return emit_place_addr(ctx, expr->expr_addr_of.operand);
 
   case AST_EXPR_SLICE:
     return emit_expr_slice(ctx, expr);
@@ -1071,7 +895,7 @@ static void emit_stmt_expression(IrGenContext *ctx, AstStmt *stmt) {
   emit_expr(ctx, stmt->stmt_expression.expression);
 }
 
-// Declares a variable in a stack slot; it is zeroed unless the initializer is `undef`.
+// A variable without an initializer is zeroed; one set to `undef` is not.
 static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
   assert(stmt && "emit_stmt_local_var: stmt is NULL");
 
@@ -1086,23 +910,12 @@ static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
 
   if (local_var_stmt->is_undef) return;
 
-  IrReg init = emit_expr(ctx, local_var_stmt->init);
-
-  if (init.id == IR_NULL_REG.id) {
-    if (type_is_aggregate(sym->type)) {
-      emit_zero(ctx, slot, sym->type);
-      return;
-    }
-
-    init = new_reg_for(ctx, sym->type);
-
-    if (ir_type_is_float(get_ir_type(ctx, sym->type))) {
-      emit_ir_instr(ctx, IR_OP_LOAD_FLOAT, .res = init, .float_lit = 0.0);
-    } else {
-      emit_ir_instr(ctx, IR_OP_LOAD_INT, .res = init, .int_lit = 0);
-    }
+  if (!local_var_stmt->init) {
+    emit_zero(ctx, slot, sym->type);
+    return;
   }
 
+  IrReg init = emit_expr(ctx, local_var_stmt->init);
   emit_store(ctx, init, slot, sym->type);
 }
 
@@ -1137,22 +950,17 @@ static void emit_stmt_if(IrGenContext *ctx, AstStmt *stmt) {
   IrLabel end_label = new_label(ctx);
   IrLabel else_label = if_stmt->else_branch ? new_label(ctx) : end_label;
 
-  // Conditional jump
   IrReg condition = emit_expr(ctx, if_stmt->condition);
 
   emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = then_label, .target_false = else_label);
 
-  // Then branch
   emit_ir_instr(ctx, IR_OP_LABEL, .target = then_label);
 
   emit_stmt(ctx, if_stmt->then_branch);
 
-  // Jump to end if the then branch is not terminated
-  if (!ctx->block_terminated) {
-    emit_ir_instr(ctx, IR_OP_JUMP, .target = end_label);
-  }
+  // Dropped when the then branch is terminated
+  emit_ir_instr(ctx, IR_OP_JUMP, .target = end_label);
 
-  // Else branch
   if (if_stmt->else_branch) {
     emit_ir_instr(ctx, IR_OP_LABEL, .target = else_label);
 
@@ -1168,7 +976,7 @@ static void emit_stmt_while(IrGenContext *ctx, AstStmt *stmt) {
   AstStmtWhile *while_stmt = &stmt->stmt_while;
 
   IrLabel start_label = new_label(ctx);
-  IrLabel fallthrough_label = new_label(ctx);
+  IrLabel body_label = new_label(ctx);
   IrLabel end_label = new_label(ctx);
 
   LoopLabels loop_labels = {
@@ -1182,15 +990,13 @@ static void emit_stmt_while(IrGenContext *ctx, AstStmt *stmt) {
 
   IrReg condition = emit_expr(ctx, while_stmt->condition);
 
-  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = fallthrough_label, .target_false = end_label);
+  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = body_label, .target_false = end_label);
 
-  emit_ir_instr(ctx, IR_OP_LABEL, .target = fallthrough_label);
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = body_label);
 
   emit_stmt(ctx, while_stmt->body);
 
-  if (!ctx->block_terminated) {
-    emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
-  }
+  emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
 
@@ -1229,7 +1035,7 @@ static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
 
 // Declaration handling
 
-// Records that the slot at `offset` of `data` holds the address of `target`, keeping the relocations in offset order.
+// Records that `offset` of `data` holds the address of `target`; relocations stay in offset order.
 static void add_reloc(IrData *data, uint32_t offset, IrDataId target) {
   IrReloc reloc = {.offset = offset, .target = target};
   size_t index = da_len(data->relocs);
@@ -1240,19 +1046,17 @@ static void add_reloc(IrData *data, uint32_t offset, IrDataId target) {
   da_insert(data->relocs, index, reloc);
 }
 
-// Writes a single constant value of `type` at `offset` of `data`.
 static void write_constant_value(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type,
                                  const AstExprLiteral *constant) {
   uint8_t *bytes = (uint8_t *)data->bytes + offset;
 
   if (constant->kind == AST_LITERAL_STRING) {
-    uint32_t length = constant->string_value.length;
-    int64_t len = length;
-    IrDataId target = get_string_data_id(ctx, constant->string_value.data, length);
+    int64_t len = constant->string_value.length;
+    IrDataId target = get_string_data_id(ctx, constant->string_value.data, constant->string_value.length);
     add_reloc(data, offset + SLICE_PTR_FIELD(type).offset, target);
     memcpy(bytes + SLICE_LEN_FIELD(type).offset, &len, sizeof(len));
-  } else if (type_is_float(type)) {
-    double value = literal_float_value(constant);
+  } else if (constant->kind == AST_LITERAL_FLOAT) {
+    double value = constant->float_value;
     float narrow = (float)value;
     memcpy(bytes, type_size(type) == 4 ? (void *)&narrow : (void *)&value, type_size(type));
   } else {
@@ -1261,7 +1065,7 @@ static void write_constant_value(IrGenContext *ctx, IrData *data, uint32_t offse
   }
 }
 
-// Writes a constant initializer of `type` at `offset` of `data`, whose bytes are zeroed.
+// The bytes of `data` are already zeroed, so omitted elements and padding are skipped.
 static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Type *type, const AstExpr *expr) {
   if (expr->constant) {
     write_constant_value(ctx, data, offset, type, expr->constant);
@@ -1274,28 +1078,28 @@ static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Typ
   }
 
   if (expr->kind == AST_EXPR_ARRAY_LITERAL) {
-    const AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
+    const AstExprArrayLiteral *array_literal = &expr->expr_array_literal;
     Type *elem_type = type->array.elem_type;
 
-    if (array_literal_expr->is_repeat) {
+    if (array_literal->is_repeat) {
       for (uint32_t i = 0; i < type->array.length; i++) {
-        write_constant(ctx, data, offset + i * type_size(elem_type), elem_type, array_literal_expr->repeat.value);
+        write_constant(ctx, data, offset + i * type_size(elem_type), elem_type, array_literal->repeat.value);
       }
       return;
     }
 
-    for (uint32_t i = 0; i < array_literal_expr->list.element_count; i++) {
-      const AstArrayElement *element = &array_literal_expr->list.elements[i];
+    for (uint32_t i = 0; i < array_literal->list.element_count; i++) {
+      const AstArrayElement *element = &array_literal->list.elements[i];
       write_constant(ctx, data, offset + element->index * type_size(elem_type), elem_type, element->value);
     }
     return;
   }
 
   if (expr->kind == AST_EXPR_STRUCT_LITERAL) {
-    const AstExprStructLiteral *struct_literal_expr = &expr->expr_struct_literal;
+    const AstExprStructLiteral *struct_literal = &expr->expr_struct_literal;
 
-    for (uint32_t i = 0; i < struct_literal_expr->field_count; i++) {
-      const AstExprStructLiteralField *field = &struct_literal_expr->fields[i];
+    for (uint32_t i = 0; i < struct_literal->field_count; i++) {
+      const AstExprStructLiteralField *field = &struct_literal->fields[i];
       write_constant(ctx, data, offset + field->offset, field->value->type, field->value);
     }
     return;
@@ -1304,37 +1108,33 @@ static void write_constant(IrGenContext *ctx, IrData *data, uint32_t offset, Typ
   UNREACHABLE("write_constant: sema allows only constant initializers");
 }
 
-// Adds the data item of a global; an extern one only names a symbol defined elsewhere.
+// An extern global only names a symbol defined elsewhere.
 static void emit_decl_global_var(IrGenContext *ctx, AstDecl *decl) {
   assert(decl && "emit_decl_global_var: decl is NULL");
 
-  AstDeclGlobalVar *global_var_decl = &decl->decl_global_var;
+  AstDeclGlobalVar *var_decl = &decl->decl_global_var;
 
-  if (global_var_decl->symbol->constant != NULL) {
-    return;
+  Symbol *sym = decl->symbol;
+  if (sym->constant != NULL) return;
+
+  IrData data = {.name = sym->name, .is_extern = var_decl->is_extern};
+
+  if (!data.is_extern) {
+    data.size = type_size(sym->type);
+    data.alignment = type_alignment(sym->type);
   }
 
-  if (global_var_decl->is_extern) {
-    IrData data = {.name = global_var_decl->symbol->name, .is_extern = true};
-    bind_symbol_data(ctx, global_var_decl->symbol);
-    da_append(ctx->module->data, data);
-    return;
-  }
-
-  Type *type = global_var_decl->symbol->type;
-  IrData data = {.name = global_var_decl->symbol->name, .size = type_size(type), .alignment = type_alignment(type)};
-
-  if (global_var_decl->init) {
-    data.bytes = arena_calloc(&ctx->arena, type_size(type));
-    write_constant(ctx, &data, 0, type, global_var_decl->init);
+  if (var_decl->init) {
+    data.bytes = arena_calloc(&ctx->arena, data.size);
+    write_constant(ctx, &data, 0, sym->type, var_decl->init);
   }
 
   // The initializer can add data items of its own, so the global is bound only now
-  bind_symbol_data(ctx, global_var_decl->symbol);
+  bind_symbol_data(ctx, sym);
   da_append(ctx->module->data, data);
 }
 
-// Emits a function: parameters are stored in their slots, then the body, then the entry-block allocations.
+// The entry-block allocations are only known after the body, so they are put in front of it last.
 static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
   assert(decl && "emit_decl_function: decl is NULL");
 
@@ -1348,10 +1148,10 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
   ctx->current_loop = NULL;
   ctx->block_terminated = false;
 
-  Type *return_type = func_decl->symbol->type->function.return_type;
+  Type *return_type = decl->symbol->type->function.return_type;
 
   IrFunction new_func = {
-    .name = func_decl->symbol->name,
+    .name = decl->symbol->name,
     .return_type = get_ir_type(ctx, return_type),
     .params = NULL,
     .param_count = func_decl->param_count,
@@ -1372,7 +1172,7 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
 
     for (uint32_t i = 0; i < param_count; i++) {
       Symbol *sym = func_decl->params[i].symbol;
-      IrReg param = new_reg_for(ctx, sym->type);
+      IrReg param = new_reg(ctx, get_ir_type(ctx, sym->type));
       IrReg slot = queue_entry_alloc(ctx, sym->type);
       emit_store(ctx, param, slot, sym->type);
 
@@ -1383,9 +1183,7 @@ static void emit_decl_function(IrGenContext *ctx, AstDecl *decl) {
 
   emit_stmt(ctx, func_decl->body);
 
-  if (!ctx->block_terminated) {
-    emit_ir_instr(ctx, IR_OP_RETURN, .arg1 = IR_NULL_REG);
-  }
+  emit_ir_instr(ctx, IR_OP_RETURN, .arg1 = IR_NULL_REG);
 
   IrFunction *func = get_current_function(ctx);
   da_append_many(ctx->entry_allocs, func->instrs, da_len(func->instrs));

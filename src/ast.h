@@ -12,8 +12,6 @@ typedef enum {
   UNOP_NEGATE,
   UNOP_NOT,
   UNOP_BIT_NOT,
-
-  UNOP_COUNT,
 } UnaryOp;
 
 typedef enum {
@@ -35,15 +33,11 @@ typedef enum {
   BINOP_BIT_AND,
   BINOP_SHL,
   BINOP_SHR,
-
-  BINOP_COUNT,
 } BinaryOp;
 
 typedef enum {
   LOGIC_OR,
   LOGIC_AND,
-
-  LOGIC_COUNT,
 } LogicalOp;
 
 // Expression nodes
@@ -331,8 +325,6 @@ typedef struct {
 
   AstStructField *fields;
   uint32_t field_count;
-
-  Symbol *symbol; // Filled in by sema
 } AstDeclStruct;
 
 typedef struct {
@@ -342,8 +334,6 @@ typedef struct {
 
   bool is_extern;
   bool is_const;
-
-  Symbol *symbol; // Filled in by sema
 } AstDeclGlobalVar;
 
 typedef struct {
@@ -367,13 +357,13 @@ typedef struct {
   bool is_variadic;
 
   AstType *owner; // NULL if not a method
-
-  Symbol *symbol; // Filled in by sema
 } AstDeclFunction;
 
 struct AstDecl_ {
   AstDeclKind kind;
   SourceLoc loc;
+
+  Symbol *symbol; // Filled in by sema
 
   union {
     AstDeclStruct decl_struct;

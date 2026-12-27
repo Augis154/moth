@@ -17,9 +17,9 @@
 TYPES_BUILTIN(TYPE_DEFINE)
 #undef TYPE_DEFINE
 
-#define TYPE_PTRS(kind, size, ident) Type *const type_##ident = &type_##ident##_def;
-TYPES_BUILTIN(TYPE_PTRS)
-#undef TYPE_PTRS
+#define TYPE_CONSTANT(kind, size, ident) Type *const type_##ident = &type_##ident##_def;
+TYPES_BUILTIN(TYPE_CONSTANT)
+#undef TYPE_CONSTANT
 
 static Type type_void_ptr_def = {
   .kind = TYPE_KIND_POINTER,
@@ -101,7 +101,7 @@ bool type_has_fields(Type *type) {
 }
 
 bool type_is_aggregate(Type *type) {
-  return type_is_array(type) || type_is_slice(type) || type_is_struct(type);
+  return type_is_array(type) || type_has_fields(type);
 }
 
 // Compiler-internal types
@@ -146,55 +146,23 @@ bool type_can_have_methods(Type *type) {
   return type_is_struct(type) || ((type_is_numeric(type) || type_is_bool(type)) && !type_is_internal(type));
 }
 
+bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
+  if (!type_is_integer(type) || type_is_internal(type)) return false;
+
+  uint32_t unused_bits = 64 - type->size * 8;
+
+  if (type_is_unsigned_integer(type)) return !negative && magnitude <= UINT64_MAX >> unused_bits;
+
+  // A signed type holds one more negative magnitude than positive
+  uint64_t max = (uint64_t)INT64_MAX >> unused_bits;
+  return magnitude <= (negative ? max + 1 : max);
+}
+
 const char *type_display_name(Type *type) {
   if (type->kind == TYPE_KIND_UNTYPED_INT) return "integer literal";
   if (type->kind == TYPE_KIND_UNTYPED_FLOAT) return "float literal";
 
   return type->name;
-}
-
-bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
-  switch (type->kind) {
-  case TYPE_KIND_U8:
-    return !negative && magnitude <= UINT8_MAX;
-  case TYPE_KIND_U16:
-    return !negative && magnitude <= UINT16_MAX;
-  case TYPE_KIND_U32:
-    return !negative && magnitude <= UINT32_MAX;
-  case TYPE_KIND_U64:
-    return !negative;
-
-  // A signed type holds one more negative magnitude than positive
-  case TYPE_KIND_I8:
-    return magnitude <= (negative ? (uint64_t)INT8_MAX + 1 : (uint64_t)INT8_MAX);
-  case TYPE_KIND_I16:
-    return magnitude <= (negative ? (uint64_t)INT16_MAX + 1 : (uint64_t)INT16_MAX);
-  case TYPE_KIND_I32:
-    return magnitude <= (negative ? (uint64_t)INT32_MAX + 1 : (uint64_t)INT32_MAX);
-  case TYPE_KIND_I64:
-    return magnitude <= (negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX);
-
-  case TYPE_KIND_BOOL:
-    return !negative && magnitude <= 1;
-
-  case TYPE_KIND_F32:
-  case TYPE_KIND_F64:
-  case TYPE_KIND_UNTYPED_INT:
-  case TYPE_KIND_UNTYPED_FLOAT:
-  case TYPE_KIND_NULL:
-  case TYPE_KIND_POINTER:
-  case TYPE_KIND_RAW_POINTER:
-  case TYPE_KIND_ARRAY:
-  case TYPE_KIND_SLICE:
-  case TYPE_KIND_STRUCT:
-  case TYPE_KIND_ERROR:
-  case TYPE_KIND_VOID:
-  case TYPE_KIND_UNDEF:
-  case TYPE_KIND_FUNCTION:
-    return false;
-  }
-
-  UNREACHABLE("type_int_fits: unhandled type kind");
 }
 
 // Which operators a type supports
@@ -232,17 +200,16 @@ bool type_can_widen_to(Type *from_type, Type *to_type) {
     return type_is_unsigned_integer(to_type) ? to_type->size >= from_type->size : to_type->size > from_type->size;
   }
 
-  // An integer or a float converts to a float at least as wide
   if (type_is_numeric(from_type) && type_is_float(to_type)) {
     return to_type->size >= from_type->size;
   }
 
-  // Any pointer converts implicitly to `*void`; the way back needs an explicit cast.
+  // Any pointer converts to `*void`; the way back needs a cast
   if (type_is_any_pointer(from_type) && type_is_any_pointer(to_type)) {
     return type_is_void(to_type->pointer.base_type);
   }
 
-  // An array converts to a `[*]T` pointer to its elements (or to `*void`); it is already represented by its address.
+  // An array converts to a `[*]T` to its elements, or to `*void`; it is already its address
   if (type_is_array(from_type) && type_is_any_pointer(to_type)) {
     if (type_is_void(to_type->pointer.base_type)) return true;
     return type_is_raw_pointer(to_type) && type_equals(from_type->array.elem_type, to_type->pointer.base_type);
@@ -258,16 +225,9 @@ bool type_can_widen_to(Type *from_type, Type *to_type) {
 Type *type_common(Type *a, Type *b) {
   if (a == b) return a;
 
-  if (type_is_any_pointer(a) && type_is_any_pointer(b)) {
-    if (type_can_widen_to(a, b)) return b;
-    if (type_can_widen_to(b, a)) return a;
-    return NULL;
-  }
-
-  if (a == type_null && type_is_any_pointer(b)) return b;
-  if (b == type_null && type_is_any_pointer(a)) return a;
-
-  if (!type_is_numeric(a) || !type_is_numeric(b)) return NULL;
+  bool both_numeric = type_is_numeric(a) && type_is_numeric(b);
+  bool both_pointers = (type_is_any_pointer(a) || a == type_null) && (type_is_any_pointer(b) || b == type_null);
+  if (!both_numeric && !both_pointers) return NULL;
 
   if (type_can_widen_to(a, b)) return b;
   if (type_can_widen_to(b, a)) return a;
@@ -382,7 +342,11 @@ Type *type_elem(Type *type) {
 
   if (type_is_raw_pointer(type)) return type->pointer.base_type;
   if (type_is_array(type)) return type->array.elem_type;
-  return SLICE_ELEM_TYPE(type);
+  return SLICE_PTR_FIELD(type).type->pointer.base_type;
+}
+
+Type *type_strip_pointer(Type *type) {
+  return type_is_pointer(type) ? type->pointer.base_type : type;
 }
 
 Type *type_default(Type *type) {
@@ -391,6 +355,8 @@ Type *type_default(Type *type) {
   if (type == type_null) return type_void_ptr;
   return type;
 }
+
+// Fields of a type
 
 bool type_find_field(Type *type, const char *name, TypeField *field) {
   if (!type_has_fields(type)) {

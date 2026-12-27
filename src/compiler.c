@@ -82,7 +82,6 @@ static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *f
 
 // Compilation pipeline
 
-// Runs every stage on the file; false after reporting an error.
 static bool compile_unit(CompilationUnit *comp_unit, const char *input_path, const char *output_path) {
   comp_unit_read_source_file(comp_unit, input_path);
   if (comp_unit->had_error) return false;

@@ -54,8 +54,9 @@ static const ParseRule *get_rule(TokenKind kind) {
   return &rules[kind];
 }
 
-// Reports a parse error at `token` and enters panic mode; further errors are suppressed until synchronize. `format`
-// and the arguments after it work like printf.
+// Token helpers
+
+// Reports an error at `token` and enters panic mode, which suppresses further errors until synchronize.
 __attribute__((format(printf, 3, 4))) static void error_at(Parser *parser, Token token, const char *format, ...) {
   if (parser->panic_mode) return;
 
@@ -94,7 +95,6 @@ static void advance(Parser *parser) {
     }
 
     error_at(parser, parser->current, "%s", parser->current.lexeme);
-    free((void *)parser->current.lexeme);
   }
 }
 
@@ -102,7 +102,7 @@ static inline bool check(Parser *parser, TokenKind kind) {
   return parser->current.kind == kind;
 }
 
-// Whether the token after the current one has `kind`; it looks ahead on a copy of the lexer.
+// Looks past the current token on a copy of the lexer.
 static bool check_next(Parser *parser, TokenKind kind) {
   Lexer ahead = parser->lexer;
   return lexer_get_token(&ahead).kind == kind;
@@ -126,70 +126,16 @@ static void expect(Parser *parser, TokenKind kind) {
   advance(parser);
 }
 
-static const char *parse_identifier_name(Parser *parser, Token token) {
-  if (token.kind != TOKEN_IDENT) {
-    error_at(parser, token, "Expected identifier.");
-    return NULL;
-  }
+static const char *parse_identifier_name(Parser *parser) {
+  Token token = parser->previous;
+  assert(token.kind == TOKEN_IDENT && "parse_identifier_name: the caller did not consume an identifier");
 
   return st_intern_len(&parser->comp_unit->intern_table, token.lexeme, token.lexeme_len);
 }
 
-// ( 'var' | 'const' ) IDENT [ ':' type ] [ '=' expression ] ';'  -- needs a type or an initializer.
-static Variable *parse_variable(Parser *parser, bool is_extern) {
-  bool is_const = match(parser, TOKEN_CONST);
-  if (!is_const) expect(parser, TOKEN_VAR);
-
-  Token name_token = parser->current;
-  if (!consume(parser, TOKEN_IDENT, is_const ? "Expected constant name." : "Expected variable name.")) return NULL;
-
-  const char *name = parse_identifier_name(parser, name_token);
-  if (!name) return NULL;
-
-  AstType *type = NULL;
-  if (match(parser, TOKEN_COLON)) {
-    type = parse_type(parser);
-    if (!type) return NULL;
-  }
-
-  AstExpr *init = NULL;
-  if (match(parser, TOKEN_ASSIGN)) {
-    init = parse_expr(parser);
-    if (!init) return NULL;
-  }
-
-  if (!type && !init) {
-    const char *what = is_const ? "Constant" : "Variable";
-    error_at(parser, name_token, "%s '%s' must have either a type annotation or an initializer.", what, name);
-    return NULL;
-  }
-
-  if (is_const && !init && !is_extern) {
-    error_at(parser, name_token, "Constant '%s' must have an initializer.", name);
-    return NULL;
-  }
-
-  consume(parser,
-          TOKEN_SEMICOLON,
-          is_const ? "Expected ';' after constant declaration." : "Expected ';' after variable declaration.");
-
-  Variable *var = arena_alloc(&parser->comp_unit->arena, sizeof(Variable));
-  *var = (Variable){
-    .name = name,
-    .type = type,
-    .init = init,
-    .is_const = is_const,
-  };
-
-  return var;
-}
-
-// Moves a dynamic array into the arena, frees it and stores its length in `count`.
-static void *move_to_arena(Parser *parser, void *array, size_t elem_size, uint32_t *count) {
-  *count = da_len(array);
-  void *copy = arena_copy_array(&parser->comp_unit->arena, array, *count, elem_size);
-  da_free(array);
-  return copy;
+// Returns the name of the next identifier, or NULL after reporting `message`.
+static const char *consume_identifier(Parser *parser, const char *message) {
+  return consume(parser, TOKEN_IDENT, message) ? parse_identifier_name(parser) : NULL;
 }
 
 // Error recovery
@@ -247,8 +193,10 @@ static void synchronize_top_level(Parser *parser) {
   }
 }
 
-// Skips to the end of the current list element: the `,` after it, or the token that closes the list. Nested brackets
-// are skipped, and a `;` or the start of a statement ends the search, since the list is not closed then.
+// List helpers
+
+// Skips to the `,` after the current list element or to the token that closes the list. A `;` or the start of a
+// statement ends the search too, since the list is not closed then.
 static void skip_to_element_end(Parser *parser) {
   uint32_t depth = 0;
 
@@ -276,8 +224,7 @@ static void skip_list_rest(Parser *parser, TokenKind close) {
   match(parser, close);
 }
 
-// Whether a list element `parsed` without an error. A bad element is skipped and panic mode left, so that the next
-// element reports its own errors.
+// Whether a list element parsed; a bad one is skipped and panic mode left, so the next can report its own errors.
 static bool list_element_ok(Parser *parser, bool parsed) {
   if (parsed && !parser->panic_mode) return true;
 
@@ -300,9 +247,17 @@ static bool list_close(Parser *parser, TokenKind close, bool elements_ok, const 
   return false;
 }
 
+// Moves a dynamic array into the arena, frees it and stores its length in `count`.
+static void *move_to_arena(Parser *parser, void *array, size_t elem_size, uint32_t *count) {
+  *count = da_len(array);
+  void *copy = arena_copy_array(&parser->comp_unit->arena, array, *count, elem_size);
+  da_free(array);
+  return copy;
+}
+
 // Literal decoding functions
 
-// The value of the hexadecimal digit `c`, or -1 when it is not one.
+// The value of `c`, or -1 when it is not a hexadecimal digit.
 static int8_t hex_value(char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -310,8 +265,11 @@ static int8_t hex_value(char c) {
   return -1;
 }
 
-// Decodes the UTF-8 character at *cursor into a code point and advances past it. Returns false for a truncated
-// sequence, a stray continuation byte, an overlong form, a surrogate or a value above U+10FFFF.
+static bool is_unicode_scalar(uint32_t code_point) {
+  return code_point <= 0x10FFFF && (code_point < 0xD800 || code_point > 0xDFFF);
+}
+
+// Decodes the character at *cursor and advances past it; false when it is not valid UTF-8.
 static bool decode_utf8_char(const char **cursor, const char *end, uint32_t *code_point) {
   const uint8_t *bytes = (const uint8_t *)*cursor;
 
@@ -345,14 +303,13 @@ static bool decode_utf8_char(const char **cursor, const char *end, uint32_t *cod
     *code_point = (*code_point << 6) | (bytes[i] & 0x3F);
   }
 
-  if (*code_point < min_value || *code_point > 0x10FFFF) return false;
-  if (*code_point >= 0xD800 && *code_point <= 0xDFFF) return false;
+  if (*code_point < min_value || !is_unicode_scalar(*code_point)) return false;
 
   *cursor += length;
   return true;
 }
 
-// Writes the UTF-8 encoding of `code_point` to `out`, which has room for 4 bytes, and returns its length.
+// Writes `code_point` to `out`, which has room for 4 bytes, and returns its length.
 static size_t encode_utf8_char(uint32_t code_point, char *out) {
   if (code_point < 0x80) {
     out[0] = (char)code_point;
@@ -379,8 +336,7 @@ static size_t encode_utf8_char(uint32_t code_point, char *out) {
   return 4;
 }
 
-// Decodes the `{XXXX}` of a `\u{XXXX}` escape (1 to 6 hex digits of a Unicode scalar value) at *cursor into
-// `code_point` and advances past it. Returns false when it is malformed, a surrogate or above U+10FFFF.
+// Decodes the `{XXXX}` of a `\u{XXXX}` escape at *cursor and advances past it; false when it is malformed.
 static bool decode_unicode_escape(const char **cursor, const char *end, uint32_t *code_point) {
   const char *current = *cursor;
 
@@ -400,15 +356,15 @@ static bool decode_unicode_escape(const char **cursor, const char *end, uint32_t
   }
 
   if (current >= end || digits == 0) return false;
-  if (value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) return false;
+  if (!is_unicode_scalar(value)) return false;
 
   *cursor = current + 1;
   *code_point = value;
   return true;
 }
 
-// Decodes the escape after a '\\' at *cursor into `value` and advances past it; false after an error. `is_unicode`
-// (optional) tells whether `value` is a `\u{...}` code point rather than a byte.
+// Decodes the escape after a '\\' and advances past it; false after an error.
+// `is_unicode` (optional) tells a `\u{...}` code point from a byte.
 static bool decode_escape(Parser *parser, const char **cursor, const char *end, uint32_t *value, bool *is_unicode) {
   if (is_unicode) *is_unicode = false;
 
@@ -559,7 +515,6 @@ static UnaryOp get_unary_op(TokenKind kind) {
   }
 }
 
-// The operator of a binary expression, or the one a compound assignment applies.
 static BinaryOp get_binary_op(TokenKind kind) {
   switch (kind) {
   case TOKEN_PLUS:
@@ -624,6 +579,13 @@ static LogicalOp get_logical_op(TokenKind kind) {
   }
 }
 
+// A literal for the token that was just consumed; the caller sets its value.
+static AstExpr *literal_new(Parser *parser, AstLiteralKind kind) {
+  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_LITERAL, parser->previous.loc);
+  expr->expr_literal.kind = kind;
+  return expr;
+}
+
 // INT  -- decimal, 0xHEX or 0bBINARY digits, with optional '_' separators.
 static AstExpr *parse_expr_literal_int(Parser *parser) {
   uint8_t base = 10;
@@ -671,8 +633,7 @@ static AstExpr *parse_expr_literal_int(Parser *parser) {
     return NULL;
   }
 
-  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_LITERAL, token.loc);
-  expr->expr_literal.kind = AST_LITERAL_INT;
+  AstExpr *expr = literal_new(parser, AST_LITERAL_INT);
   expr->expr_literal.int_value.magnitude = value;
 
   return expr;
@@ -694,8 +655,7 @@ static AstExpr *parse_expr_literal_float(Parser *parser) {
   double value = strtod(digits, NULL);
   arena_rollback(&parser->comp_unit->arena, mark);
 
-  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_LITERAL, token.loc);
-  expr->expr_literal.kind = AST_LITERAL_FLOAT;
+  AstExpr *expr = literal_new(parser, AST_LITERAL_FLOAT);
   expr->expr_literal.float_value = value;
 
   return expr;
@@ -729,8 +689,7 @@ static AstExpr *parse_expr_literal_char(Parser *parser) {
     return NULL;
   }
 
-  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_LITERAL, parser->previous.loc);
-  expr->expr_literal.kind = AST_LITERAL_CHAR;
+  AstExpr *expr = literal_new(parser, AST_LITERAL_CHAR);
   expr->expr_literal.code_point = code_point;
 
   return expr;
@@ -758,8 +717,7 @@ static AstExpr *parse_expr_literal_string(Parser *parser) {
   string_data = st_intern_len(&parser->comp_unit->intern_table, string_data, escaped_len);
   arena_rollback(&parser->comp_unit->arena, mark);
 
-  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_LITERAL, parser->previous.loc);
-  expr->expr_literal.kind = AST_LITERAL_STRING;
+  AstExpr *expr = literal_new(parser, AST_LITERAL_STRING);
   expr->expr_literal.string_value.data = string_data;
   expr->expr_literal.string_value.length = (uint32_t)escaped_len;
 
@@ -768,41 +726,29 @@ static AstExpr *parse_expr_literal_string(Parser *parser) {
 
 // 'true' | 'false' | 'null' | 'undef'
 static AstExpr *parse_expr_literal_keyword(Parser *parser) {
-  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_LITERAL, parser->previous.loc);
-
   switch (parser->previous.kind) {
   case TOKEN_TRUE:
-    expr->expr_literal.kind = AST_LITERAL_TRUE;
-    break;
+    return literal_new(parser, AST_LITERAL_TRUE);
   case TOKEN_FALSE:
-    expr->expr_literal.kind = AST_LITERAL_FALSE;
-    break;
+    return literal_new(parser, AST_LITERAL_FALSE);
   case TOKEN_NULL:
-    expr->expr_literal.kind = AST_LITERAL_NULL;
-    break;
+    return literal_new(parser, AST_LITERAL_NULL);
   case TOKEN_UNDEF:
-    expr->expr_literal.kind = AST_LITERAL_UNDEF;
-    break;
+    return literal_new(parser, AST_LITERAL_UNDEF);
   default:
     UNREACHABLE("parse_expr_literal_keyword: not a keyword literal");
   }
-
-  return expr;
 }
 
 // IDENT
 static AstExpr *parse_expr_identifier(Parser *parser) {
-  const char *identifier_name = parse_identifier_name(parser, parser->previous);
-  if (!identifier_name) return NULL;
-
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_IDENTIFIER, parser->previous.loc);
-  expr->expr_identifier.name = identifier_name;
+  expr->expr_identifier.name = parse_identifier_name(parser);
 
   return expr;
 }
 
-// [ expression ':' ] expression  -- one element of an array literal; `first` is its first expression when the caller
-// has parsed it already. Returns false after reporting an error.
+// [ expression ':' ] expression  -- `first` is its first expression when the caller has parsed it already.
 static bool parse_array_literal_element(Parser *parser, AstExpr *first, AstArrayElement *element) {
   if (!first) first = parse_expr(parser);
   if (!first) return false;
@@ -826,10 +772,9 @@ static bool parse_array_literal_element(Parser *parser, AstExpr *first, AstArray
 }
 
 // '[' [ element { ',' element } [ ',' ] ] ']' | '[' expression ';' expression ']'  -- the '[' is already consumed.
-// A bad element is skipped, so every element can report its own error.
 static AstExpr *parse_expr_array_literal(Parser *parser) {
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_ARRAY_LITERAL, parser->previous.loc);
-  AstExprArrayLiteral *array_literal_expr = &expr->expr_array_literal;
+  AstExprArrayLiteral *array_literal = &expr->expr_array_literal;
 
   if (match(parser, TOKEN_RBRACKET)) {
     return expr;
@@ -851,9 +796,9 @@ static AstExpr *parse_expr_array_literal(Parser *parser) {
       return NULL;
     }
 
-    array_literal_expr->is_repeat = true;
-    array_literal_expr->repeat.value = first;
-    array_literal_expr->repeat.length_expr = length_expr;
+    array_literal->is_repeat = true;
+    array_literal->repeat.value = first;
+    array_literal->repeat.length_expr = length_expr;
 
     if (!consume(parser, TOKEN_RBRACKET, "Expected ']' after array repeat length.")) return NULL;
 
@@ -863,14 +808,13 @@ static AstExpr *parse_expr_array_literal(Parser *parser) {
   AstArrayElement *elements = NULL;
   bool elements_ok = true;
 
-  // Parse elements (sequential or sparse)
   do {
     AstArrayElement element;
     bool element_ok = parse_array_literal_element(parser, first, &element);
 
     if (list_element_ok(parser, element_ok)) {
       da_append(elements, element);
-      if (element.index_expr) array_literal_expr->list.is_sparse = true;
+      if (element.index_expr) array_literal->list.is_sparse = true;
     } else {
       elements_ok = false;
     }
@@ -883,27 +827,21 @@ static AstExpr *parse_expr_array_literal(Parser *parser) {
     return NULL;
   }
 
-  array_literal_expr->list.elements =
-    move_to_arena(parser, elements, sizeof(AstArrayElement), &array_literal_expr->list.element_count);
+  array_literal->list.elements =
+    move_to_arena(parser, elements, sizeof(AstArrayElement), &array_literal->list.element_count);
 
   return expr;
 }
 
-// [ IDENT ':' ] expression  -- one initialiser of a struct literal; without a name it sets the field at its position.
-// Returns false after reporting an error.
+// [ IDENT ':' ] expression  -- without a name it sets the field at its position.
 static bool parse_struct_literal_field(Parser *parser, AstExprStructLiteralField *field) {
   SourceLoc field_loc = parser->current.loc;
   const char *field_name = NULL;
 
   if (check(parser, TOKEN_IDENT) && check_next(parser, TOKEN_COLON)) {
     advance(parser);
-
-    field_name = parse_identifier_name(parser, parser->previous);
-    if (!field_name) return false;
-
-    if (!consume(parser, TOKEN_COLON, "Expected ':' after struct literal field name.")) {
-      return false;
-    }
+    field_name = parse_identifier_name(parser);
+    expect(parser, TOKEN_COLON);
   }
 
   AstExpr *value = parse_expr(parser);
@@ -918,8 +856,7 @@ static bool parse_struct_literal_field(Parser *parser, AstExprStructLiteralField
   return true;
 }
 
-// [ field { ',' field } [ ',' ] ] '}'  -- a struct literal after its '.{', with `ast_type` NULL when the type comes
-// from context. A bad field is skipped, so every field can report its own error.
+// [ field { ',' field } [ ',' ] ] '}'  -- `ast_type` is NULL when the type comes from context.
 static AstExpr *parse_struct_literal(Parser *parser, AstType *ast_type, SourceLoc start_loc) {
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_STRUCT_LITERAL, start_loc);
   expr->expr_struct_literal.type = ast_type;
@@ -1005,7 +942,6 @@ static AstExpr *parse_expr_deref(Parser *parser, AstExpr *left) {
 }
 
 // expression '[' ( expression | [ expression ] ':' [ expression ] ) ']'  -- the '[' is already consumed.
-// A subscript `xs[i]`, or a slice `xs[start:end]` where either bound may be left out.
 static AstExpr *parse_expr_subscript(Parser *parser, AstExpr *left) {
   if (!left) return NULL;
 
@@ -1046,9 +982,7 @@ static AstExpr *parse_expr_subscript(Parser *parser, AstExpr *left) {
 static AstExpr *parse_expr_member(Parser *parser, AstExpr *left) {
   if (!left) return NULL;
 
-  consume(parser, TOKEN_IDENT, "Expected member name after '.'.");
-
-  const char *member = parse_identifier_name(parser, parser->previous);
+  const char *member = consume_identifier(parser, "Expected member name after '.'.");
   if (!member) return NULL;
 
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_MEMBER, left->loc);
@@ -1059,7 +993,6 @@ static AstExpr *parse_expr_member(Parser *parser, AstExpr *left) {
 }
 
 // callee '(' [ expression { ',' expression } [ ',' ] ] ')'  -- the '(' is already consumed.
-// A bad argument is skipped, so every argument can report its own error.
 static AstExpr *parse_expr_call(Parser *parser, AstExpr *left) {
   if (!left) return NULL;
 
@@ -1178,6 +1111,54 @@ AstExpr *parse_expr(Parser *parser) {
   return parse_precedence(parser, PREC_ASSIGNMENT);
 }
 
+// Variable parsing functions
+
+// ( 'var' | 'const' ) IDENT [ ':' type ] [ '=' expression ] ';'  -- needs a type or an initializer.
+static bool parse_variable(Parser *parser, bool is_extern, Variable *var) {
+  bool is_const = match(parser, TOKEN_CONST);
+  if (!is_const) expect(parser, TOKEN_VAR);
+
+  Token name_token = parser->current;
+  const char *name = consume_identifier(parser, is_const ? "Expected constant name." : "Expected variable name.");
+  if (!name) return false;
+
+  AstType *ast_type = NULL;
+  if (match(parser, TOKEN_COLON)) {
+    ast_type = parse_type(parser);
+    if (!ast_type) return false;
+  }
+
+  AstExpr *init = NULL;
+  if (match(parser, TOKEN_ASSIGN)) {
+    init = parse_expr(parser);
+    if (!init) return false;
+  }
+
+  if (!ast_type && !init) {
+    const char *what = is_const ? "Constant" : "Variable";
+    error_at(parser, name_token, "%s '%s' must have either a type annotation or an initializer.", what, name);
+    return false;
+  }
+
+  if (is_const && !init && !is_extern) {
+    error_at(parser, name_token, "Constant '%s' must have an initializer.", name);
+    return false;
+  }
+
+  consume(parser,
+          TOKEN_SEMICOLON,
+          is_const ? "Expected ';' after constant declaration." : "Expected ';' after variable declaration.");
+
+  *var = (Variable){
+    .name = name,
+    .type = ast_type,
+    .init = init,
+    .is_const = is_const,
+  };
+
+  return true;
+}
+
 // Statement parsing functions
 
 // '{' { statement } '}'  -- NULL when the '{' is missing, so that what follows stays in the enclosing block.
@@ -1234,16 +1215,14 @@ static AstStmt *parse_stmt_expression(Parser *parser) {
 static AstStmt *parse_stmt_local_var(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
-  Variable *var = parse_variable(parser, false);
-  if (!var) {
-    return NULL;
-  }
+  Variable var;
+  if (!parse_variable(parser, false, &var)) return NULL;
 
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_LOCAL_VAR, start_loc);
-  stmt->stmt_local_var.name = var->name;
-  stmt->stmt_local_var.type = var->type;
-  stmt->stmt_local_var.init = var->init;
-  stmt->stmt_local_var.is_const = var->is_const;
+  stmt->stmt_local_var.name = var.name;
+  stmt->stmt_local_var.type = var.type;
+  stmt->stmt_local_var.init = var.init;
+  stmt->stmt_local_var.is_const = var.is_const;
 
   return stmt;
 }
@@ -1290,18 +1269,13 @@ static AstStmt *parse_stmt_continue(Parser *parser) {
   return stmt;
 }
 
-// 'if' expression block [ 'else' statement ]  -- the else branch is usually a block or another if.
+// 'if' expression block [ 'else' statement ]
 static AstStmt *parse_stmt_if(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
   expect(parser, TOKEN_IF);
 
   AstExpr *condition = parse_expr(parser);
-
-  if (!check(parser, TOKEN_LBRACE)) {
-    error_at(parser, parser->previous, "Expected '{' after 'if' condition.");
-  }
-
   AstStmt *then_branch = parse_stmt_block(parser);
   if (!then_branch) return NULL;
 
@@ -1326,11 +1300,6 @@ static AstStmt *parse_stmt_while(Parser *parser) {
   expect(parser, TOKEN_WHILE);
 
   AstExpr *condition = parse_expr(parser);
-
-  if (!check(parser, TOKEN_LBRACE)) {
-    error_at(parser, parser->previous, "Expected '{' after 'while' condition.");
-  }
-
   AstStmt *body = parse_stmt_block(parser);
   if (!condition || !body) return NULL;
 
@@ -1385,8 +1354,7 @@ AstStmt *parse_stmt(Parser *parser) {
 
 // Declaration parsing functions
 
-// IDENT ':' type [ '=' expression ]  -- the shape of a parameter and of a struct field; `what` names it in errors.
-// Returns false after reporting an error.
+// IDENT ':' type [ '=' expression ]  -- a parameter or a struct field; `what` names it in errors.
 static bool parse_typed_name(Parser *parser, const char *what, const char **name, AstType **ast_type,
                              AstExpr **default_value) {
   if (!match(parser, TOKEN_IDENT)) {
@@ -1394,8 +1362,7 @@ static bool parse_typed_name(Parser *parser, const char *what, const char **name
     return false;
   }
 
-  *name = parse_identifier_name(parser, parser->previous);
-  if (!*name) return false;
+  *name = parse_identifier_name(parser);
 
   if (!match(parser, TOKEN_COLON)) {
     error_at(parser, parser->previous, "Expected ':' after %s name.", what);
@@ -1420,9 +1387,8 @@ static AstDecl *parse_decl_struct(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
   expect(parser, TOKEN_STRUCT);
-  consume(parser, TOKEN_IDENT, "Expected struct name after 'struct'.");
 
-  const char *struct_name = parse_identifier_name(parser, parser->previous);
+  const char *struct_name = consume_identifier(parser, "Expected struct name after 'struct'.");
   if (!struct_name) return NULL;
 
   if (!consume(parser, TOKEN_LBRACE, "Expected '{' after struct name.")) return NULL;
@@ -1430,7 +1396,6 @@ static AstDecl *parse_decl_struct(Parser *parser) {
   AstStructField *fields = NULL;
   bool fields_ok = true;
 
-  // A bad field is skipped, so every field can report its own error
   while (!check(parser, TOKEN_RBRACE) && !check(parser, TOKEN_EOF)) {
     SourceLoc field_loc = parser->current.loc;
 
@@ -1474,58 +1439,29 @@ static AstDecl *parse_decl_struct(Parser *parser) {
 static AstDecl *parse_decl_global_var(Parser *parser, bool is_extern) {
   SourceLoc start_loc = parser->current.loc;
 
-  Variable *var = parse_variable(parser, is_extern);
-  if (!var) {
-    return NULL;
-  }
+  Variable var;
+  if (!parse_variable(parser, is_extern, &var)) return NULL;
 
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_GLOBAL_VAR, start_loc);
-  decl->decl_global_var.name = var->name;
-  decl->decl_global_var.type = var->type;
-  decl->decl_global_var.init = var->init;
+  decl->decl_global_var.name = var.name;
+  decl->decl_global_var.type = var.type;
+  decl->decl_global_var.init = var.init;
   decl->decl_global_var.is_extern = is_extern;
-  decl->decl_global_var.is_const = var->is_const;
+  decl->decl_global_var.is_const = var.is_const;
 
   return decl;
 }
 
-// [ 'extern' ] 'fn' [ IDENT '.' ] IDENT '(' [ param { ',' param } [ ',' '...' | ',' ] ] ')' [ ':' type ] body
-// param := IDENT ':' type [ '=' expression ]; body := block | ';'. IDENT '.' is a method; ';', '...' are extern.
-static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
-  SourceLoc start_loc = parser->current.loc;
-
-  expect(parser, TOKEN_FN);
-
-  AstType *owner_ast_type = NULL;
-
-  if (check(parser, TOKEN_IDENT) && check_next(parser, TOKEN_DOT)) {
-    owner_ast_type = parse_type(parser);
-    expect(parser, TOKEN_DOT);
-  }
-
-  consume(
-    parser, TOKEN_IDENT, owner_ast_type ? "Expected method name after '.'." : "Expected function name after 'fn'.");
-
-  const char *func_name = parse_identifier_name(parser, parser->previous);
-  if (!func_name) return NULL;
-
-  if (owner_ast_type && is_extern) {
-    error_at(parser, parser->previous, "Extern methods are not supported.");
-    return NULL;
-  }
-
-  consume(parser, TOKEN_LPAREN, "Expected '(' after function name.");
-
+// [ param { ',' param } [ ',' '...' | ',' ] ] ')'  -- the '(' is already consumed; an error leaves the body parsable.
+static bool parse_params(Parser *parser, AstDeclFunction *func_decl) {
   AstParam *params = NULL;
   bool params_ok = true;
-  bool is_variadic = false;
 
-  // A bad parameter is skipped, so every parameter and the body can report their own errors
   while (!check(parser, TOKEN_RPAREN) && !check(parser, TOKEN_EOF)) {
     SourceLoc param_loc = parser->current.loc;
 
     if (match(parser, TOKEN_ELLIPSIS)) {
-      if (!is_extern) {
+      if (!func_decl->is_extern) {
         error_at(parser, parser->previous, "Only extern functions can be variadic.");
       }
 
@@ -1533,7 +1469,7 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
         error_at(parser, parser->previous, "A variadic function needs at least one regular parameter.");
       }
 
-      is_variadic = true;
+      func_decl->is_variadic = true;
       break;
     }
 
@@ -1561,8 +1497,44 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
     params_ok = false;
   }
 
-  uint32_t param_count;
-  AstParam *param_array = move_to_arena(parser, params, sizeof(AstParam), &param_count);
+  func_decl->params = move_to_arena(parser, params, sizeof(AstParam), &func_decl->param_count);
+
+  return params_ok;
+}
+
+// [ 'extern' ] 'fn' [ IDENT '.' ] IDENT '(' [ param { ',' param } [ ',' '...' | ',' ] ] ')' [ ':' type ] body
+// param := IDENT ':' type [ '=' expression ]; body := block | ';'. IDENT '.' is a method; ';', '...' are extern.
+static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
+  SourceLoc start_loc = parser->current.loc;
+
+  expect(parser, TOKEN_FN);
+
+  AstType *owner_ast_type = NULL;
+
+  if (check(parser, TOKEN_IDENT) && check_next(parser, TOKEN_DOT)) {
+    owner_ast_type = parse_type(parser);
+    expect(parser, TOKEN_DOT);
+  }
+
+  const char *func_name = consume_identifier(
+    parser, owner_ast_type ? "Expected method name after '.'." : "Expected function name after 'fn'.");
+  if (!func_name) return NULL;
+
+  if (owner_ast_type && is_extern) {
+    error_at(parser, parser->previous, "Extern methods are not supported.");
+    return NULL;
+  }
+
+  consume(parser, TOKEN_LPAREN, "Expected '(' after function name.");
+
+  AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_FUNCTION, start_loc);
+  AstDeclFunction *func_decl = &decl->decl_function;
+
+  func_decl->name = func_name;
+  func_decl->owner = owner_ast_type;
+  func_decl->is_extern = is_extern;
+
+  bool params_ok = parse_params(parser, func_decl);
 
   AstType *return_ast_type = NULL;
   bool has_return_type = match(parser, TOKEN_COLON);
@@ -1584,18 +1556,8 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
 
   if (!params_ok || (has_return_type && !return_ast_type)) return NULL;
 
-  AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_FUNCTION, start_loc);
-  decl->decl_function.name = func_name;
-  decl->decl_function.body = func_body;
-  decl->decl_function.return_type = return_ast_type;
-
-  decl->decl_function.params = param_array;
-  decl->decl_function.param_count = param_count;
-
-  decl->decl_function.is_extern = is_extern;
-  decl->decl_function.is_variadic = is_variadic;
-
-  decl->decl_function.owner = owner_ast_type;
+  func_decl->return_type = return_ast_type;
+  func_decl->body = func_body;
 
   return decl;
 }
@@ -1619,7 +1581,7 @@ static AstDecl *parse_decl_extern(Parser *parser) {
   return NULL;
 }
 
-// declaration := struct | [ 'extern' ] ( function | variable )  -- on anything else, skips to the next declaration.
+// declaration := struct | [ 'extern' ] ( function | variable )  -- the caller resynchronizes after an error.
 AstDecl *parse_decl(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_STRUCT:
@@ -1637,7 +1599,6 @@ AstDecl *parse_decl(Parser *parser) {
 
   default:
     error_at(parser, parser->current, "Expected declaration.");
-    synchronize_top_level(parser);
   }
 
   return NULL;
@@ -1645,17 +1606,14 @@ AstDecl *parse_decl(Parser *parser) {
 
 // Type parsing functions
 
-// IDENT  -- a named type such as i32.
+// IDENT
 static AstType *parse_type_named(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
   expect(parser, TOKEN_IDENT);
 
-  const char *type_name = parse_identifier_name(parser, parser->previous);
-  if (!type_name) return NULL;
-
   AstType *ast_type = ast_type_new(&parser->comp_unit->arena, AST_TYPE_NAMED, start_loc);
-  ast_type->type_named.name = type_name;
+  ast_type->type_named.name = parse_identifier_name(parser);
 
   return ast_type;
 }
@@ -1739,7 +1697,6 @@ AstType *parse_type(Parser *parser) {
 
 // Parser public functions
 
-// Sets up the lexer and reads the first token into the lookahead.
 void parser_init(Parser *parser, CompilationUnit *comp_unit) {
   parser->comp_unit = comp_unit;
   lexer_init(&parser->lexer, comp_unit);

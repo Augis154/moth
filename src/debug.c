@@ -5,9 +5,9 @@
 #include <stdio.h>
 
 static const char *token_strings[TOKEN_COUNT];
-static const char *unop_strings[UNOP_COUNT];
-static const char *binop_strings[BINOP_COUNT];
-static const char *logicop_strings[LOGIC_COUNT];
+static const char *unop_strings[];
+static const char *binop_strings[];
+static const char *logicop_strings[];
 
 // Token printing functions
 
@@ -410,32 +410,32 @@ void debug_print_ir_function(IrFunction *func) {
 
     // Define a register from a constant or another register
     case IR_OP_LOAD_INT:
-      printf("%zu: r%u:%s = %ld\n", i, instr->res.id, reg_type_name(func, instr->res), instr->int_lit);
+      printf("%zu: r%u:%s = %ld\n", i, instr->result.id, reg_type_name(func, instr->result), instr->int_lit);
       continue;
 
     case IR_OP_LOAD_FLOAT:
-      printf("%zu: r%u:%s = %g\n", i, instr->res.id, reg_type_name(func, instr->res), instr->float_lit);
+      printf("%zu: r%u:%s = %g\n", i, instr->result.id, reg_type_name(func, instr->result), instr->float_lit);
       continue;
 
     case IR_OP_GLOBAL_ADDR:
-      printf("%zu: r%u:%s = GLOBAL_ADDR data[%u]\n", i, instr->res.id, reg_type_name(func, instr->res), instr->data.id);
+      printf("%zu: r%u:%s = GLOBAL_ADDR data[%u]\n", i, instr->result.id, reg_type_name(func, instr->result), instr->data.id);
       continue;
 
     case IR_OP_COPY:
-      printf("%zu: r%u:%s = r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
 
     // Memory
     case IR_OP_ALLOC:
       printf("%zu: r%u:%s = ALLOC %u align %u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->alloc.size,
              instr->alloc.alignment);
       continue;
     case IR_OP_LOAD:
-      printf("%zu: r%u:%s = LOAD [r%u]\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = LOAD [r%u]\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_STORE:
       printf("%zu: STORE [r%u] = r%u:%s\n", i, instr->arg2.id, instr->arg1.id, reg_type_name(func, instr->arg1));
@@ -443,40 +443,37 @@ void debug_print_ir_function(IrFunction *func) {
     case IR_OP_MEMCPY:
       printf("%zu: MEMCPY src=[r%u], dst=[r%u], size=%ld\n", i, instr->arg1.id, instr->arg2.id, instr->int_lit);
       continue;
-    case IR_OP_MEMSET:
-      printf("%zu: MEMSET r%u, dst=[r%u], size=%ld\n", i, instr->arg1.id, instr->arg2.id, instr->int_lit);
-      continue;
 
     // Unary arithmetic and logic
     case IR_OP_NEGATE:
-      printf("%zu: r%u:%s = -r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = -r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_NOT:
-      printf("%zu: r%u:%s = !r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = !r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
 
     // Binary arithmetic
     case IR_OP_ADD:
       printf(
-        "%zu: r%u:%s = r%u + r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u + r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_SUB:
       printf(
-        "%zu: r%u:%s = r%u - r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u - r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_MUL:
       printf(
-        "%zu: r%u:%s = r%u * r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u * r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_DIV:
       printf(
-        "%zu: r%u:%s = r%u / r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u / r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_MOD:
       printf("%zu: r%u:%s = r%u %% r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
@@ -485,101 +482,101 @@ void debug_print_ir_function(IrFunction *func) {
     case IR_OP_CMP_EQ:
       printf("%zu: r%u:%s = r%u == r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
     case IR_OP_CMP_NE:
       printf("%zu: r%u:%s = r%u != r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
     case IR_OP_CMP_LT:
       printf(
-        "%zu: r%u:%s = r%u < r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u < r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_CMP_GT:
       printf(
-        "%zu: r%u:%s = r%u > r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u > r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_CMP_LE:
       printf("%zu: r%u:%s = r%u <= r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
     case IR_OP_CMP_GE:
       printf("%zu: r%u:%s = r%u >= r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
 
     // Bitwise operations
     case IR_OP_BIT_NOT:
-      printf("%zu: r%u:%s = ~r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = ~r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_BIT_OR:
       printf(
-        "%zu: r%u:%s = r%u | r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u | r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_BIT_XOR:
       printf(
-        "%zu: r%u:%s = r%u ^ r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u ^ r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_BIT_AND:
       printf(
-        "%zu: r%u:%s = r%u & r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id, instr->arg2.id);
+        "%zu: r%u:%s = r%u & r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
       continue;
     case IR_OP_SHL:
       printf("%zu: r%u:%s = r%u << r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
     case IR_OP_SHR:
       printf("%zu: r%u:%s = r%u >> r%u\n",
              i,
-             instr->res.id,
-             reg_type_name(func, instr->res),
+             instr->result.id,
+             reg_type_name(func, instr->result),
              instr->arg1.id,
              instr->arg2.id);
       continue;
 
     // Conversions between integer and float
     case IR_OP_ITOF:
-      printf("%zu: r%u:%s = ITOF r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = ITOF r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_FTOI:
-      printf("%zu: r%u:%s = FTOI r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = FTOI r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
 
     // Conversions that change the width of an integer
     case IR_OP_SEXT:
-      printf("%zu: r%u:%s = SEXT r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = SEXT r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_ZEXT:
-      printf("%zu: r%u:%s = ZEXT r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = ZEXT r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_TRUNC:
-      printf("%zu: r%u:%s = TRUNC r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = TRUNC r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     // Conversions that change the width of a float
     case IR_OP_FEXT:
-      printf("%zu: r%u:%s = FEXT r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = FEXT r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
     case IR_OP_FTRUNC:
-      printf("%zu: r%u:%s = FTRUNC r%u\n", i, instr->res.id, reg_type_name(func, instr->res), instr->arg1.id);
+      printf("%zu: r%u:%s = FTRUNC r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
       continue;
 
     // Control flow within a function
@@ -589,16 +586,13 @@ void debug_print_ir_function(IrFunction *func) {
     case IR_OP_JUMP:
       printf("%zu: JUMP @l%u\n", i, instr->target.id);
       continue;
-    case IR_OP_JZ:
-      printf("%zu: JZ r%u, @l%u, @l%u\n", i, instr->arg1.id, instr->target_true.id, instr->target_false.id);
-      continue;
     case IR_OP_JNZ:
       printf("%zu: JNZ r%u, @l%u, @l%u\n", i, instr->arg1.id, instr->target_true.id, instr->target_false.id);
       continue;
 
     // Calls and returns
     case IR_OP_CALL:
-      printf("%zu: CALL r%u:%s, %s(", i, instr->res.id, reg_type_name(func, instr->res), instr->call.callee);
+      printf("%zu: CALL r%u:%s, %s(", i, instr->result.id, reg_type_name(func, instr->result), instr->call.callee);
       for (uint32_t j = 0; j < instr->call.arg_count; j++) {
         if (j > 0) printf(", ");
         if (instr->call.is_variadic && j == instr->call.fixed_count) printf("..., ");
@@ -653,11 +647,13 @@ static const char *token_strings[TOKEN_COUNT] = {
 #undef TOKEN_NAME
 };
 
-static const char *unop_strings[UNOP_COUNT] = {
+static const char *unop_strings[] = {
   [UNOP_NEGATE] = "-",
+  [UNOP_NOT] = "!",
+  [UNOP_BIT_NOT] = "~",
 };
 
-static const char *binop_strings[BINOP_COUNT] = {
+static const char *binop_strings[] = {
   [BINOP_ADD] = "+",
   [BINOP_SUB] = "-",
   [BINOP_MUL] = "*",
@@ -674,9 +670,11 @@ static const char *binop_strings[BINOP_COUNT] = {
   [BINOP_BIT_AND] = "&",
   [BINOP_BIT_XOR] = "^",
   [BINOP_BIT_OR] = "|",
+  [BINOP_SHL] = "<<",
+  [BINOP_SHR] = ">>",
 };
 
-static const char *logicop_strings[LOGIC_COUNT] = {
+static const char *logicop_strings[] = {
   [LOGIC_OR] = "||",
   [LOGIC_AND] = "&&",
 };

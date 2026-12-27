@@ -18,33 +18,32 @@ static const size_t KEYWORD_COUNT;
 
 // Character helpers
 
-static inline bool reached_end(Lexer *l) {
-  return l->current >= l->source_end;
+static inline bool reached_end(Lexer *lex) {
+  return lex->current >= lex->source_end;
 }
 
-static inline char peek(Lexer *l) {
-  if (reached_end(l)) {
+static inline char peek(Lexer *lex) {
+  if (reached_end(lex)) {
     return '\0';
   }
-  return *l->current;
+  return *lex->current;
 }
 
-static inline char peek_next(Lexer *l) {
-  if (l->current + 1 >= l->source_end) {
+static inline char peek_next(Lexer *lex) {
+  if (lex->current + 1 >= lex->source_end) {
     return '\0';
   }
-  return *(l->current + 1);
+  return *(lex->current + 1);
 }
 
-static inline char advance(Lexer *l) {
-  char c = *l->current++;
+static inline char advance(Lexer *lex) {
+  char c = *lex->current++;
   if (c == '\n') {
-    l->line++;
+    lex->line++;
   }
   return c;
 }
 
-// Consumes the next character if it is `expected`.
 static bool match(Lexer *lex, char expected) {
   if (peek(lex) != expected) return false;
 
@@ -68,13 +67,11 @@ static inline bool is_alnum(char c) {
   return is_alpha(c) || is_digit(c);
 }
 
-// Skips whitespace and comments
 static void skip_whitespace(Lexer *lex) {
   while (1) {
     char c = peek(lex);
 
     switch (c) {
-    // Skip whitespace
     case ' ':
     case '\n':
     case '\r':
@@ -82,7 +79,6 @@ static void skip_whitespace(Lexer *lex) {
       advance(lex);
       continue;
 
-    // Skip comments
     case '#':
       while (peek(lex) != '\n' && !reached_end(lex)) {
         advance(lex);
@@ -97,10 +93,6 @@ static void skip_whitespace(Lexer *lex) {
 
 // Token builders
 
-static void begin_token(Lexer *lex) {
-  lex->token_start = lex->current;
-}
-
 static Token new_token(Lexer *lex, TokenKind kind) {
   Token token;
   token.kind = kind;
@@ -114,18 +106,19 @@ static Token new_token(Lexer *lex, TokenKind kind) {
 }
 
 static Token error_token(Lexer *lex, const char *message) {
-  Token token;
-  token.kind = TOKEN_ERROR;
-
-  token.loc.filename = lex->filename;
-  token.loc.line = lex->line;
-
-  token.lexeme = strdup(message);
+  Token token = new_token(lex, TOKEN_ERROR);
+  token.lexeme = arena_strdup(lex->arena, message);
   token.lexeme_len = strlen(message);
   return token;
 }
 
 // Number, identifier and quoted literal scanning
+
+static void skip_digits(Lexer *lex) {
+  while (is_digit(peek(lex)) || peek(lex) == '_') {
+    advance(lex);
+  }
+}
 
 static Token number(Lexer *lex) {
   // Hex numbers
@@ -154,20 +147,14 @@ static Token number(Lexer *lex) {
 
   bool is_float = false;
 
-  while (is_digit(peek(lex)) || peek(lex) == '_') {
-    advance(lex);
-  }
+  skip_digits(lex);
 
-  // Check for fractional part
   if (peek(lex) == '.' && is_digit(peek_next(lex))) {
     is_float = true;
     advance(lex);
-    while (is_digit(peek(lex)) || peek(lex) == '_') {
-      advance(lex);
-    }
+    skip_digits(lex);
   }
 
-  // Check for float suffix
   if (peek(lex) == 'f' || peek(lex) == 'F') {
     is_float = true;
     advance(lex);
@@ -176,7 +163,6 @@ static Token number(Lexer *lex) {
   return new_token(lex, is_float ? TOKEN_FLOAT : TOKEN_INT);
 }
 
-// An identifier, or a keyword when the text is reserved.
 static Token identifier(Lexer *lex) {
   while (is_alnum(peek(lex))) {
     advance(lex);
@@ -195,7 +181,6 @@ static Token identifier(Lexer *lex) {
   return new_token(lex, TOKEN_IDENT);
 }
 
-// The error for a quoted literal that starts on `start_line` and never ends.
 static Token unterminated_token(Lexer *lex, TokenKind kind, uint32_t start_line) {
   const char *message = kind == TOKEN_CHAR ? "Unterminated character literal" : "Unterminated string";
   Token token = error_token(lex, message);
@@ -203,7 +188,7 @@ static Token unterminated_token(Lexer *lex, TokenKind kind, uint32_t start_line)
   return token;
 }
 
-// Scans a quoted literal up to and including the closing `end` quote; a backslash skips the next character.
+// A backslash skips the next character, so an escaped quote does not end the literal.
 static Token quoted(Lexer *lex, char end, TokenKind kind) {
   uint32_t start_line = lex->line;
 
@@ -226,7 +211,8 @@ static Token quoted(Lexer *lex, char end, TokenKind kind) {
 // Lexer public functions
 
 void lexer_init(Lexer *lex, CompilationUnit *comp_unit) {
-  lex->source_start = comp_unit->source;
+  lex->arena = &comp_unit->arena;
+  lex->filename = comp_unit->filename;
   lex->source_end = comp_unit->source + comp_unit->source_len;
 
   lex->token_start = comp_unit->source;
@@ -237,7 +223,7 @@ void lexer_init(Lexer *lex, CompilationUnit *comp_unit) {
 Token lexer_get_token(Lexer *lex) {
   skip_whitespace(lex);
 
-  begin_token(lex);
+  lex->token_start = lex->current;
 
   if (reached_end(lex)) {
     return new_token(lex, TOKEN_EOF);
@@ -269,7 +255,7 @@ Token lexer_get_token(Lexer *lex) {
   case '~':
     return new_token(lex, TOKEN_TILDE);
 
-  // Tokens that lookahead
+  // Tokens of one or more characters
   case '+':
     if (match(lex, '=')) return new_token(lex, TOKEN_PLUS_EQ);
     return new_token(lex, TOKEN_PLUS);
