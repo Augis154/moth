@@ -87,6 +87,7 @@
   X(TOKEN_IF, "if")             \
   X(TOKEN_ELSE, "else")         \
   X(TOKEN_WHILE, "while")       \
+  X(TOKEN_FOR, "for")           \
                                 \
   X(TOKEN_RETURN, "return")     \
   X(TOKEN_BREAK, "break")       \
@@ -98,6 +99,7 @@
   X(TOKEN_UNDEF, "undef")       \
                                 \
   X(TOKEN_AS, "as")             \
+  X(TOKEN_IN, "in")             \
   X(TOKEN_SIZEOF, "sizeof")     \
                                 \
   X(TOKEN_UNDERSCORE, "_")

@@ -129,7 +129,7 @@
       "patterns": [
         {
           "name": "keyword.control.moth",
-          "match": "\\b(if|else|while|return|break|continue)\\b"
+          "match": "\\b(if|else|while|for|in|return|break|continue)\\b"
         },
         {
           "name": "keyword.operator.cast.moth",
@@ -138,6 +138,10 @@
         {
           "name": "storage.type.moth",
           "match": "\\b(var|const|fn|struct|extern)\\b"
+        },
+        {
+          "name": "keyword.operator.sizeof.moth",
+          "match": "\\bsizeof\\b"
         },
         {
           "name": "constant.language.null.moth",
@@ -167,6 +171,14 @@
     },
     "operator": {
       "patterns": [
+        {
+          "name": "keyword.operator.variadic.moth",
+          "match": "\\.\\.\\."
+        },
+        {
+          "name": "keyword.operator.range.moth",
+          "match": "\\.\\."
+        },
         {
           "name": "keyword.operator.dereference.moth",
           "match": "\\.\\*"

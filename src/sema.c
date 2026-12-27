@@ -2585,6 +2585,39 @@ static void sema_stmt_while(SemaContext *ctx, AstStmt *stmt) {
   ctx->loop_depth--;
 }
 
+static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
+  AstStmtFor *for_stmt = &stmt->stmt_for;
+
+  Type *start_type = sema_expr(ctx, for_stmt->start);
+  Type *end_type = sema_expr(ctx, for_stmt->end);
+
+  Type *index_type = type_common(start_type, end_type);
+  if (index_type && type_is_integer(index_type)) {
+    index_type = type_default(index_type);
+  } else {
+    sema_error(ctx,
+               stmt->loc,
+               "A 'for' range needs integers of compatible types, got '%s' and '%s'",
+               type_display_name(start_type),
+               type_display_name(end_type));
+    index_type = type_error;
+  }
+
+  sema_coerce(ctx, &for_stmt->start, index_type);
+  sema_coerce(ctx, &for_stmt->end, index_type);
+
+  uint32_t outer_start = scope_enter(ctx);
+
+  for_stmt->symbol = sema_declare_local(ctx, for_stmt->index_var, index_type, stmt->loc);
+  if (for_stmt->symbol) for_stmt->symbol->is_const = true;
+
+  ctx->loop_depth++;
+  sema_stmt(ctx, for_stmt->body);
+  ctx->loop_depth--;
+
+  scope_exit(ctx, outer_start);
+}
+
 void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
   assert(ctx->current_function && "statements only appear inside functions");
 
@@ -2607,6 +2640,8 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
     return sema_stmt_if(ctx, stmt);
   case AST_STMT_WHILE:
     return sema_stmt_while(ctx, stmt);
+  case AST_STMT_FOR:
+    return sema_stmt_for(ctx, stmt);
 
   case AST_STMT_INVALID:
     return sema_error(ctx, stmt->loc, "Invalid statement");
@@ -3084,6 +3119,7 @@ static bool stmt_is_terminating(const AstStmt *stmt) {
   case AST_STMT_BREAK:
   case AST_STMT_CONTINUE:
   case AST_STMT_WHILE:
+  case AST_STMT_FOR:
   case AST_STMT_INVALID:
     return false;
   }

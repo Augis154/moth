@@ -258,6 +258,7 @@ typedef enum {
 
   AST_STMT_IF,
   AST_STMT_WHILE,
+  AST_STMT_FOR,
 } AstStmtKind;
 
 typedef struct {
@@ -294,6 +295,15 @@ typedef struct {
   AstStmt *body;
 } AstStmtWhile;
 
+typedef struct {
+  const char *index_var;
+  AstExpr *start;
+  AstExpr *end;
+  AstStmt *body;
+
+  Symbol *symbol; // Filled in by sema
+} AstStmtFor;
+
 struct AstStmt_ {
   AstStmtKind kind;
   SourceLoc loc;
@@ -307,6 +317,7 @@ struct AstStmt_ {
 
     AstStmtIf stmt_if;
     AstStmtWhile stmt_while;
+    AstStmtFor stmt_for;
   };
 };
 

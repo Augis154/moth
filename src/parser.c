@@ -151,6 +151,7 @@ static bool starts_statement(TokenKind kind) {
   case TOKEN_EXTERN:
   case TOKEN_IF:
   case TOKEN_WHILE:
+  case TOKEN_FOR:
   case TOKEN_RETURN:
   case TOKEN_BREAK:
   case TOKEN_CONTINUE:
@@ -1327,7 +1328,42 @@ static AstStmt *parse_stmt_while(Parser *parser) {
   return stmt;
 }
 
-// statement := block | local_var | return | break | continue | if | while | expression ';'
+// 'for' IDENT 'in' expression '..' expression block
+static AstStmt *parse_stmt_for(Parser *parser) {
+  SourceLoc start_loc = parser->current.loc;
+
+  expect(parser, TOKEN_FOR);
+
+  const char *index_var = consume_identifier(parser, "Expected loop variable name after 'for'.");
+  if (!index_var) {
+    return NULL;
+  }
+
+  if (!consume(parser, TOKEN_IN, "Expected 'in' after the loop variable.")) {
+    return NULL;
+  }
+
+  AstExpr *start = parse_expr(parser);
+
+  if (!consume(parser, TOKEN_DOTDOT, "Expected '..' after the start of the range.")) {
+    return NULL;
+  }
+
+  AstExpr *end = parse_expr(parser);
+  AstStmt *body = parse_stmt_block(parser);
+
+  if (!start || !end || !body) return NULL;
+
+  AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_FOR, start_loc);
+  stmt->stmt_for.index_var = index_var;
+  stmt->stmt_for.start = start;
+  stmt->stmt_for.end = end;
+  stmt->stmt_for.body = body;
+
+  return stmt;
+}
+
+// statement := block | local_var | return | break | continue | if | while | for | expression ';'
 AstStmt *parse_stmt(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_LBRACE:
@@ -1363,6 +1399,8 @@ AstStmt *parse_stmt(Parser *parser) {
     return parse_stmt_if(parser);
   case TOKEN_WHILE:
     return parse_stmt_while(parser);
+  case TOKEN_FOR:
+    return parse_stmt_for(parser);
 
   default:
     return parse_stmt_expression(parser);

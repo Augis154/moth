@@ -990,19 +990,59 @@ static void emit_stmt_while(IrGenContext *ctx, AstStmt *stmt) {
   ctx->current_loop = &loop_labels;
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = start_label);
-
   IrReg condition = emit_expr(ctx, while_stmt->condition);
-
   emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = body_label, .target_false = end_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = body_label);
-
   emit_stmt(ctx, while_stmt->body);
-
   emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
+  ctx->current_loop = loop_labels.parent;
+}
 
+static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
+  assert(stmt && "emit_stmt_for: stmt is NULL");
+
+  AstStmtFor *for_stmt = &stmt->stmt_for;
+  Symbol *sym = for_stmt->symbol;
+  assert(sym && "emit_stmt_for: sema did not resolve the loop variable");
+
+  IrLabel start_label = new_label(ctx);
+  IrLabel body_label = new_label(ctx);
+  IrLabel step_label = new_label(ctx);
+  IrLabel end_label = new_label(ctx);
+
+  LoopLabels loop_labels = {
+    .continue_label = step_label,
+    .break_label = end_label,
+    .parent = ctx->current_loop,
+  };
+  ctx->current_loop = &loop_labels;
+
+  // Both bounds are evaluated once, before the loop
+  IrReg slot = queue_entry_alloc(ctx, sym->type);
+  bind_symbol_slot(ctx, sym, slot);
+  IrReg start = emit_expr(ctx, for_stmt->start);
+  emit_store(ctx, start, slot, sym->type);
+  IrReg end = emit_expr(ctx, for_stmt->end);
+
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = start_label);
+  IrReg current = emit_load(ctx, slot, sym->type);
+  IrReg condition = emit_ir_value(ctx, IR_OP_CMP_LT, IR_I32, .arg1 = current, .arg2 = end);
+  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = body_label, .target_false = end_label);
+
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = body_label);
+  emit_stmt(ctx, for_stmt->body);
+
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = step_label);
+  IrType index_type = get_ir_type(ctx, sym->type);
+  IrReg step = emit_int_const(ctx, 1, index_type);
+  IrReg next = emit_ir_value(ctx, IR_OP_ADD, index_type, .arg1 = current, .arg2 = step);
+  emit_store(ctx, next, slot, sym->type);
+  emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
+
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
   ctx->current_loop = loop_labels.parent;
 }
 
@@ -1028,6 +1068,8 @@ static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
     return emit_stmt_if(ctx, stmt);
   case AST_STMT_WHILE:
     return emit_stmt_while(ctx, stmt);
+  case AST_STMT_FOR:
+    return emit_stmt_for(ctx, stmt);
 
   case AST_STMT_INVALID:
     UNREACHABLE("emit_stmt: AST_STMT_INVALID reached IR generation");
