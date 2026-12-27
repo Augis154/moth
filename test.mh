@@ -1,40 +1,42 @@
 extern fn printf(fmt: [*]u8, ...): i32;
 
-struct Point {
-  x: i32 = 4,
-  y: f32 = 6.7,
+extern fn malloc(size: u64): *void;
+extern fn realloc(ptr: *void, size: u64): *void;
+extern fn free(ptr: *void): void;
+
+const INITIAL_CAPACITY: u32 = 8;
+
+struct Array {
+  xs: [*]i32,
+  size: u32,
+  capacity: u32,
 }
 
-fn Point.new(x: i32 = 10, y: f32 = 5.4): Point {
-  return Point.{ x, y };
+fn Array.push(self: *Array, value: i32) {
+  if self.size >= self.capacity {
+    if self.capacity == 0 {
+      self.capacity = INITIAL_CAPACITY;
+    } else {
+      self.capacity *= 2;
+    }
+
+    self.xs = realloc(self.xs, self.capacity * sizeof(i32)) as [*]i32;
+  }
+
+  self.xs[self.size] = value;
+  self.size += 1;
 }
-
-fn Point.print(self: Point) {
-  printf("Point: %d, %f\n".ptr, self.x, self.y);
-}
-
-var num: i32 = 42;
-var global: Point = .{};
-
-var str: []u8 = "Hello, World!";
-var arr = [ 1, 2, 3, 4, 5 ];
 
 fn main(): i64 {
-  printf("%s\n".ptr, str.ptr);
+  const arr: Array = .{ };
 
-  var p1: Point = .{ x: 10, y: 20.5 };
-  var p2 = Point.{ 5 };
-  var p3 = Point.new(7);
+  arr.push(1);
+  arr.push(2);
+  arr.push(3);
 
-  p1.print();
-  p2.print();
-  p3.print();
-
-  global.print();
-
-  var i = 0;
-  while (i < arr.len) {
-    printf("arr[%d] = %d\n".ptr, i, arr[i]);
+  var i: u32 = 0;
+  while (i < arr.size) {
+    printf("arr[%d] = %d\n".ptr, i, arr.xs[i]);
     i += 1;
   }
 

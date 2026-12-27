@@ -66,6 +66,7 @@ typedef enum {
   AST_EXPR_BINARY,
   AST_EXPR_LOGICAL,
   AST_EXPR_CAST,
+  AST_EXPR_SIZEOF,
 
   // Mutation
   AST_EXPR_ASSIGN,
@@ -201,6 +202,10 @@ typedef struct {
 } AstExprCast;
 
 typedef struct {
+  AstType *type;
+} AstExprSizeof;
+
+typedef struct {
   AstExpr *target;
   AstExpr *value;
 
@@ -232,6 +237,7 @@ struct AstExpr_ {
     AstExprBinary expr_binary;
     AstExprLogical expr_logical;
     AstExprCast expr_cast;
+    AstExprSizeof expr_sizeof;
 
     AstExprAssign expr_assign;
   };

@@ -864,6 +864,9 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
   case AST_EXPR_CAST:
     return emit_expr_cast(ctx, expr);
 
+  case AST_EXPR_SIZEOF:
+    UNREACHABLE("emit_expr: sema gives every sizeof a constant value");
+
   case AST_EXPR_ASSIGN:
     return emit_expr_assign(ctx, expr);
 

@@ -98,6 +98,7 @@
   X(TOKEN_UNDEF, "undef")       \
                                 \
   X(TOKEN_AS, "as")             \
+  X(TOKEN_SIZEOF, "sizeof")     \
                                 \
   X(TOKEN_UNDERSCORE, "_")
 

@@ -1085,6 +1085,23 @@ static AstExpr *parse_expr_cast(Parser *parser, AstExpr *left) {
   return expr;
 }
 
+// 'sizeof' '(' type ')'  -- the 'sizeof' is already consumed.
+static AstExpr *parse_expr_sizeof(Parser *parser) {
+  SourceLoc start_loc = parser->previous.loc;
+
+  consume(parser, TOKEN_LPAREN, "Expected '(' after 'sizeof'.");
+
+  AstType *ast_type = parse_type(parser);
+  if (!ast_type) return NULL;
+
+  consume(parser, TOKEN_RPAREN, "Expected ')' after type in 'sizeof'.");
+
+  AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_SIZEOF, start_loc);
+  expr->expr_sizeof.type = ast_type;
+
+  return expr;
+}
+
 // target ( '=' | op'=' ) expression  -- right-associative; sema checks that the target can be assigned to.
 static AstExpr *parse_expr_assign(Parser *parser, AstExpr *left) {
   if (!left) return NULL;
@@ -1795,6 +1812,9 @@ static const ParseRule rules[TOKEN_COUNT] = {
 
   // Cast
   [TOKEN_AS] = {PREC_CAST, NULL, parse_expr_cast},
+
+  // Sizeof
+  [TOKEN_SIZEOF] = {PREC_NONE, parse_expr_sizeof, NULL},
 
   // Postfix and grouping; '(' is the call operator and also starts a parenthesised expression
   [TOKEN_LPAREN] = {PREC_POSTFIX, parse_grouping, parse_expr_call},

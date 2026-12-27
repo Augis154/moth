@@ -209,6 +209,7 @@ static bool is_lvalue(const AstExpr *expr) {
   case AST_EXPR_BINARY:
   case AST_EXPR_LOGICAL:
   case AST_EXPR_CAST:
+  case AST_EXPR_SIZEOF:
   case AST_EXPR_ASSIGN:
   case AST_EXPR_INVALID:
     return false;
@@ -229,6 +230,7 @@ static bool expr_has_side_effects(const AstExpr *expr) {
   switch (expr->kind) {
   case AST_EXPR_LITERAL:
   case AST_EXPR_IDENTIFIER:
+  case AST_EXPR_SIZEOF:
   case AST_EXPR_INVALID:
     return false;
 
@@ -309,6 +311,8 @@ static const char *describe_expr(const AstExpr *expr) {
     return "a logical operator expression";
   case AST_EXPR_CAST:
     return "a cast";
+  case AST_EXPR_SIZEOF:
+    return "a sizeof expression";
 
   case AST_EXPR_ASSIGN:
     return "an assignment";
@@ -764,6 +768,7 @@ static void sema_concretize(SemaContext *ctx, AstExpr *expr, Type *target_type) 
   case AST_EXPR_CALL:
   case AST_EXPR_LOGICAL:
   case AST_EXPR_CAST:
+  case AST_EXPR_SIZEOF:
   case AST_EXPR_ASSIGN:
   case AST_EXPR_INVALID:
     break;
@@ -2142,6 +2147,23 @@ static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
   return type_error;
 }
 
+static Type *sema_expr_sizeof(SemaContext *ctx, AstExpr *expr) {
+  Type *type = sema_type(ctx, expr->expr_sizeof.type);
+  if (type == type_error) {
+    return type_error;
+  }
+
+  if (!type_has_storage(type)) {
+    sema_error(ctx, expr->loc, "Cannot take the size of '%s'", type_display_name(type));
+    return type_error;
+  }
+
+  AstExprLiteral size = {.kind = AST_LITERAL_INT, .int_value.magnitude = type_size(type)};
+  sema_set_constant(ctx, expr, size);
+
+  return type_untyped_int;
+}
+
 // Types `target op= value`; the result stays in the type of the target.
 static Type *sema_compound_assign(SemaContext *ctx, AstExpr *expr, Type *target_type, Type *value_type) {
   AstExprAssign *assign = &expr->expr_assign;
@@ -2299,6 +2321,10 @@ Type *sema_expr_hint(SemaContext *ctx, AstExpr *expr, Type *hint) {
 
   case AST_EXPR_CAST:
     result_type = sema_expr_cast(ctx, expr);
+    break;
+
+  case AST_EXPR_SIZEOF:
+    result_type = sema_expr_sizeof(ctx, expr);
     break;
 
   case AST_EXPR_ASSIGN:
@@ -2591,8 +2617,8 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
 
 // Declaration semantic analysis functions
 
-// Declarations are analysed in four stages: declare puts every name in scope, resolve works out types, layouts and
-// constant values on demand, check analyses the function bodies, and complete adds omitted fields to struct literals.
+// Declarations are analysed in five stages: declare names them, resolve works out types, layouts and constants,
+// defaults types field and parameter defaults, check analyses bodies, and complete fills in struct literals.
 
 // Declare: names
 
@@ -2688,38 +2714,6 @@ static void sema_declare_decl(SemaContext *ctx, AstDecl *decl) {
   }
 }
 
-// Resolve: default values
-
-// Types a default value, a literal that converts to `type`; `what` and `name` are for errors.
-static void sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
-  AstExpr *value = *slot;
-
-  Type *value_type = sema_expr_hint(ctx, value, type);
-  if (value_type == type_error) {
-    return;
-  }
-
-  bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
-
-  if (!value->constant && !empty_struct) {
-    sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
-    return;
-  }
-
-  if (!type_can_widen_to(value_type, type)) {
-    sema_error(ctx,
-               value->loc,
-               "Default value for %s '%s' has type '%s', which cannot be converted to '%s'",
-               what,
-               name,
-               type_display_name(value_type),
-               type_display_name(type));
-    return;
-  }
-
-  sema_coerce(ctx, slot, type);
-}
-
 // Resolve: types
 
 // Reports field `index` of a struct if an earlier one has the same name.
@@ -2772,16 +2766,7 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
 
     current_offset = align_to(current_offset, type_alignment(field_type));
 
-    if (field->default_value) {
-      sema_default_value(ctx, &field->default_value, field_type, "field", field->name);
-    }
-
-    fields[i] = (TypeField){
-      .name = field->name,
-      .type = field_type,
-      .offset = current_offset,
-      .default_value = field->default_value,
-    };
+    fields[i] = (TypeField){.name = field->name, .type = field_type, .offset = current_offset};
 
     current_offset += type_size(field_type);
     max_align = type_alignment(field_type) > max_align ? type_alignment(field_type) : max_align;
@@ -2940,10 +2925,7 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
     AstParam *param = &func_decl->params[i];
     param_types[i] = sema_require_storage(ctx, param->loc, "parameter", param->name, sema_type(ctx, param->type));
 
-    if (param->default_value) {
-      sema_default_value(ctx, &param->default_value, param_types[i], "parameter", param->name);
-      continue;
-    }
+    if (param->default_value) continue;
 
     // The required count lags behind `i` once any earlier parameter has a default
     if (required_count != i) {
@@ -2998,6 +2980,80 @@ static bool sema_resolve_decl(SemaContext *ctx, AstDecl *decl) {
 
   sym->resolve_state = SYMBOL_STATE_RESOLVED;
   return true;
+}
+
+// Defaults: field and parameter values, which can depend on any resolved declaration
+
+// Types a default value, a literal that converts to `type`; `what` and `name` are for errors.
+static void sema_default_value(SemaContext *ctx, AstExpr **slot, Type *type, const char *what, const char *name) {
+  AstExpr *value = *slot;
+
+  Type *value_type = sema_expr_hint(ctx, value, type);
+  if (value_type == type_error) {
+    return;
+  }
+
+  bool empty_struct = value->kind == AST_EXPR_STRUCT_LITERAL && value->expr_struct_literal.field_count == 0;
+
+  if (!value->constant && !empty_struct) {
+    sema_error(ctx, value->loc, "Default value for %s '%s' must be a literal", what, name);
+    return;
+  }
+
+  if (!type_can_widen_to(value_type, type)) {
+    sema_error(ctx,
+               value->loc,
+               "Default value for %s '%s' has type '%s', which cannot be converted to '%s'",
+               what,
+               name,
+               type_display_name(value_type),
+               type_display_name(type));
+    return;
+  }
+
+  sema_coerce(ctx, slot, type);
+}
+
+static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
+  AstDeclStruct *struct_decl = &decl->decl_struct;
+  TypeField *fields = decl->symbol->type->structure.fields;
+
+  for (uint32_t i = 0; i < struct_decl->field_count; i++) {
+    AstStructField *field = &struct_decl->fields[i];
+    if (!field->default_value) continue;
+
+    sema_default_value(ctx, &field->default_value, fields[i].type, "field", field->name);
+    fields[i].default_value = field->default_value;
+  }
+}
+
+static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
+  AstDeclFunction *func_decl = &decl->decl_function;
+  Type **param_types = decl->symbol->type->function.param_types;
+
+  for (uint32_t i = 0; i < func_decl->param_count; i++) {
+    AstParam *param = &func_decl->params[i];
+    if (!param->default_value) continue;
+
+    sema_default_value(ctx, &param->default_value, param_types[i], "parameter", param->name);
+  }
+}
+
+static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
+  switch (decl->kind) {
+  case AST_DECL_STRUCT:
+    sema_defaults_struct(ctx, decl);
+    break;
+
+  case AST_DECL_FUNCTION:
+    sema_defaults_function(ctx, decl);
+    break;
+
+  // Typed during resolve, where other declarations need the value of a constant
+  case AST_DECL_GLOBAL_VAR:
+  case AST_DECL_INVALID:
+    break;
+  }
 }
 
 // Check: function bodies
@@ -3310,6 +3366,11 @@ void sema_program(SemaContext *ctx, AstProgram *program) {
     const PendingArray *pending = &ctx->pending_arrays[i];
     Type *elem_type = pending->type->array.elem_type;
     sema_check_array_size(ctx, pending->loc, elem_type, type_size(elem_type), pending->type->array.length);
+  }
+
+  // Type the defaults only now, as one can depend on the declaration it belongs to
+  for (uint32_t i = 0; i < program->decl_count; i++) {
+    sema_defaults_decl(ctx, program->decls[i]);
   }
 
   // Check function bodies, whose calls copy the typed defaults

@@ -226,6 +226,12 @@ void debug_print_ast_expr(AstExpr *expr) {
     printf(")");
     return;
 
+  case AST_EXPR_SIZEOF:
+    printf("(sizeof ");
+    print_ast_type(expr->expr_sizeof.type);
+    printf(")");
+    return;
+
   case AST_EXPR_ASSIGN: {
     char name[8];
     const char *op = expr->expr_assign.is_compound ? binop_strings[expr->expr_assign.compound_op] : "";
