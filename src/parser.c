@@ -1334,6 +1334,9 @@ static AstStmt *parse_stmt_for(Parser *parser) {
 
   expect(parser, TOKEN_FOR);
 
+  Token amp_token = parser->current;
+  bool by_ref = match(parser, TOKEN_AMP);
+
   const char *var_name = consume_identifier(parser, "Expected loop variable name after 'for'.");
   if (!var_name) return NULL;
 
@@ -1360,6 +1363,11 @@ static AstStmt *parse_stmt_for(Parser *parser) {
     end = parse_expr(parser);
     if (!end) return NULL;
 
+    if (by_ref) {
+      error_at(parser, amp_token, "A range has no elements to take by reference.");
+      return NULL;
+    }
+
     if (index_name) {
       error_at(parser, index_token, "Index variable is not allowed in a range-based for loop.");
       return NULL;
@@ -1374,6 +1382,7 @@ static AstStmt *parse_stmt_for(Parser *parser) {
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_FOR, start_loc);
   stmt->stmt_for.var_name = var_name;
   stmt->stmt_for.index_name = index_name;
+  stmt->stmt_for.by_ref = by_ref;
   stmt->stmt_for.start = start;
   stmt->stmt_for.end = end;
   stmt->stmt_for.iterable = iterable;

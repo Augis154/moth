@@ -335,7 +335,7 @@ static void print_stmt(AstStmt *stmt, int depth) {
     return;
 
   case AST_STMT_FOR: {
-    printf("For Statement: %s", stmt->stmt_for.var_name);
+    printf("For Statement: %s%s", stmt->stmt_for.by_ref ? "&" : "", stmt->stmt_for.var_name);
     if (stmt->stmt_for.index_name) printf(", %s", stmt->stmt_for.index_name);
     printf("\n");
 

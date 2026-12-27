@@ -2621,9 +2621,15 @@ static Type *sema_for_iterable(SemaContext *ctx, AstStmt *stmt) {
     return type_error;
   }
 
+  if (for_stmt->by_ref && type_is_array(type) && !is_lvalue(for_stmt->iterable)) {
+    sema_error(ctx, stmt->loc, "Cannot take element addresses of a temporary array");
+    return type_error;
+  }
+
   Type *elem_type = type_elem(type);
   if (type_is_array(type)) sema_coerce(ctx, &for_stmt->iterable, type_slice_of(ctx->comp_unit, elem_type));
-  return elem_type;
+
+  return for_stmt->by_ref ? type_pointer_to(ctx->comp_unit, elem_type) : elem_type;
 }
 
 static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {

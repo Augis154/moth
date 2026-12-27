@@ -1005,10 +1005,8 @@ static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
   assert(stmt && "emit_stmt_for: stmt is NULL");
 
   AstStmtFor *for_stmt = &stmt->stmt_for;
-
   Symbol *var_sym = for_stmt->var_symbol;
   Symbol *index_sym = for_stmt->index_symbol;
-
   assert(var_sym && "emit_stmt_for: sema did not resolve the loop variable");
 
   IrLabel start_label = new_label(ctx);
@@ -1023,29 +1021,20 @@ static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
   };
   ctx->current_loop = &loop_labels;
 
-  IrReg var_slot = queue_entry_alloc(ctx, var_sym->type);
-  bind_symbol_slot(ctx, var_sym, var_slot);
-
-  IrReg index_slot;
-  if (index_sym) {
-    index_slot = queue_entry_alloc(ctx, index_sym->type);
-    bind_symbol_slot(ctx, index_sym, index_slot);
-    emit_store(ctx, emit_int_const(ctx, 0, IR_I64), index_slot, index_sym->type);
-  }
-
   // The cursor walks from `first` to `end`: the counter of a range, or the address of an element
   IrType cursor_type;
   IrReg first, end, step;
 
   if (for_stmt->iterable) {
     Type *slice_type = for_stmt->iterable->type;
+    int64_t elem_size = type_size(type_elem(slice_type));
     IrReg slice = emit_expr(ctx, for_stmt->iterable);
-    IrReg len = emit_field_load(ctx, slice, SLICE_LEN_FIELD(slice_type));
 
     cursor_type = IR_PTR;
     first = emit_field_load(ctx, slice, SLICE_PTR_FIELD(slice_type));
-    end = emit_elem_addr(ctx, first, len, type_size(var_sym->type));
-    step = emit_int_const(ctx, type_size(var_sym->type), IR_I64);
+    IrReg len = emit_field_load(ctx, slice, SLICE_LEN_FIELD(slice_type));
+    end = emit_elem_addr(ctx, first, len, elem_size);
+    step = emit_int_const(ctx, elem_size, IR_I64);
   } else {
     cursor_type = get_ir_type(ctx, var_sym->type);
     first = emit_expr(ctx, for_stmt->start);
@@ -1056,24 +1045,36 @@ static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
   IrReg cursor = new_reg(ctx, cursor_type);
   emit_ir_instr(ctx, IR_OP_COPY, .result = cursor, .arg1 = first);
 
+  IrReg var_slot = queue_entry_alloc(ctx, var_sym->type);
+  bind_symbol_slot(ctx, var_sym, var_slot);
+
+  IrReg index_slot;
+  if (index_sym) {
+    index_slot = queue_entry_alloc(ctx, index_sym->type);
+    bind_symbol_slot(ctx, index_sym, index_slot);
+    emit_store(ctx, emit_int_const(ctx, 0, IR_I64), index_slot, index_sym->type);
+  }
+
   emit_ir_instr(ctx, IR_OP_LABEL, .target = start_label);
   IrReg condition = emit_ir_value(ctx, IR_OP_CMP_LT, IR_I32, .arg1 = cursor, .arg2 = end);
   emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = body_label, .target_false = end_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = body_label);
-  IrReg value = for_stmt->iterable ? emit_load(ctx, cursor, var_sym->type) : cursor;
+  IrReg value = for_stmt->iterable && !for_stmt->by_ref ? emit_load(ctx, cursor, var_sym->type) : cursor;
   emit_store(ctx, value, var_slot, var_sym->type);
   emit_stmt(ctx, for_stmt->body);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = step_label);
   IrReg next = emit_ir_value(ctx, IR_OP_ADD, cursor_type, .arg1 = cursor, .arg2 = step);
   emit_ir_instr(ctx, IR_OP_COPY, .result = cursor, .arg1 = next);
+
   if (index_sym) {
     IrReg index = emit_load(ctx, index_slot, index_sym->type);
     IrReg one = emit_int_const(ctx, 1, IR_I64);
     IrReg next_index = emit_ir_value(ctx, IR_OP_ADD, IR_I64, .arg1 = index, .arg2 = one);
     emit_store(ctx, next_index, index_slot, index_sym->type);
   }
+
   emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);

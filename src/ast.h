@@ -298,6 +298,7 @@ typedef struct {
 typedef struct {
   const char *var_name;   // The loop variable: a counter or an element
   const char *index_name; // NULL without an index
+  bool by_ref;            // The variable is a pointer to the element
 
   // Either a range, with `end` excluded, or an iterable; the unused fields are NULL
   AstExpr *start;
