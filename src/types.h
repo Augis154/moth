@@ -144,6 +144,8 @@ bool type_is_complete(const Type *type);
 bool type_has_storage(Type *type);
 // Structs and the builtin scalar types
 bool type_can_have_methods(Type *type);
+// Whether a whole address fits in the type, which only a 64-bit integer allows
+bool type_can_hold_address(Type *type);
 bool type_int_fits(Type *type, bool negative, uint64_t magnitude);
 // How diagnostics spell the type; internal types read as what they are (`integer literal`), not their identifier
 const char *type_display_name(Type *type);

@@ -146,6 +146,10 @@ bool type_can_have_methods(Type *type) {
   return type_is_struct(type) || ((type_is_numeric(type) || type_is_bool(type)) && !type_is_internal(type));
 }
 
+bool type_can_hold_address(Type *type) {
+  return type == type_i64 || type == type_u64;
+}
+
 bool type_int_fits(Type *type, bool negative, uint64_t magnitude) {
   if (!type_is_integer(type) || type_is_internal(type)) return false;
 

@@ -2093,11 +2093,11 @@ static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
     return to_type;
   }
 
-  if (from_is_ptr && (to_is_ptr || to_type == type_i64)) {
+  if (from_is_ptr && (to_is_ptr || type_can_hold_address(to_type))) {
     return to_type;
   }
 
-  if (from_type == type_i64 && to_is_ptr) {
+  if (to_is_ptr && type_can_hold_address(from_type)) {
     return to_type;
   }
 
