@@ -335,7 +335,9 @@ static void print_stmt(AstStmt *stmt, int depth) {
     return;
 
   case AST_STMT_FOR: {
-    printf("For Statement: %s\n", stmt->stmt_for.var_name);
+    printf("For Statement: %s", stmt->stmt_for.var_name);
+    if (stmt->stmt_for.index_name) printf(", %s", stmt->stmt_for.index_name);
+    printf("\n");
 
     if (stmt->stmt_for.iterable) {
       print_labeled_expr(depth + 1, "Iterable", stmt->stmt_for.iterable);

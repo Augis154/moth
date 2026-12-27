@@ -2633,8 +2633,13 @@ static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
 
   uint32_t outer_start = scope_enter(ctx);
 
-  for_stmt->symbol = sema_declare_local(ctx, for_stmt->var_name, var_type, stmt->loc);
-  if (for_stmt->symbol) for_stmt->symbol->is_const = true;
+  for_stmt->var_symbol = sema_declare_local(ctx, for_stmt->var_name, var_type, stmt->loc);
+  if (for_stmt->var_symbol) for_stmt->var_symbol->is_const = true;
+
+  if (for_stmt->index_name) {
+    for_stmt->index_symbol = sema_declare_local(ctx, for_stmt->index_name, type_i64, stmt->loc);
+    if (for_stmt->index_symbol) for_stmt->index_symbol->is_const = true;
+  }
 
   ctx->loop_depth++;
   sema_stmt(ctx, for_stmt->body);

@@ -1337,6 +1337,14 @@ static AstStmt *parse_stmt_for(Parser *parser) {
   const char *var_name = consume_identifier(parser, "Expected loop variable name after 'for'.");
   if (!var_name) return NULL;
 
+  const char *index_name = NULL;
+  Token index_token = {0};
+  if (match(parser, TOKEN_COMMA)) {
+    index_token = parser->current;
+    index_name = consume_identifier(parser, "Expected index name after ','.");
+    if (!index_name) return NULL;
+  }
+
   if (!consume(parser, TOKEN_IN, "Expected 'in' after the loop variable.")) return NULL;
 
   AstExpr *first = parse_expr(parser);
@@ -1351,6 +1359,11 @@ static AstStmt *parse_stmt_for(Parser *parser) {
     start = first;
     end = parse_expr(parser);
     if (!end) return NULL;
+
+    if (index_name) {
+      error_at(parser, index_token, "Index variable is not allowed in a range-based for loop.");
+      return NULL;
+    }
   } else {
     iterable = first;
   }
@@ -1360,6 +1373,7 @@ static AstStmt *parse_stmt_for(Parser *parser) {
 
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_FOR, start_loc);
   stmt->stmt_for.var_name = var_name;
+  stmt->stmt_for.index_name = index_name;
   stmt->stmt_for.start = start;
   stmt->stmt_for.end = end;
   stmt->stmt_for.iterable = iterable;

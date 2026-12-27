@@ -296,7 +296,8 @@ typedef struct {
 } AstStmtWhile;
 
 typedef struct {
-  const char *var_name; // The loop variable: a counter or an element
+  const char *var_name;   // The loop variable: a counter or an element
+  const char *index_name; // NULL without an index
 
   // Either a range, with `end` excluded, or an iterable; the unused fields are NULL
   AstExpr *start;
@@ -305,7 +306,8 @@ typedef struct {
 
   AstStmt *body;
 
-  Symbol *symbol; // Filled in by sema
+  Symbol *var_symbol;   // Filled in by sema
+  Symbol *index_symbol; // Filled in by sema
 } AstStmtFor;
 
 struct AstStmt_ {
