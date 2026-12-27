@@ -1269,7 +1269,7 @@ static AstStmt *parse_stmt_continue(Parser *parser) {
   return stmt;
 }
 
-// 'if' expression block [ 'else' statement ]
+// 'if' expression block [ 'else' ( block | if ) ]
 static AstStmt *parse_stmt_if(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
@@ -1281,7 +1281,7 @@ static AstStmt *parse_stmt_if(Parser *parser) {
 
   AstStmt *else_branch = NULL;
   bool has_else = match(parser, TOKEN_ELSE);
-  if (has_else) else_branch = parse_stmt(parser);
+  if (has_else) else_branch = check(parser, TOKEN_IF) ? parse_stmt_if(parser) : parse_stmt_block(parser);
 
   if (!condition || (has_else && !else_branch)) return NULL;
 
