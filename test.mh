@@ -38,5 +38,10 @@ fn main(): i64 {
     printf("arr[%d] = %d\n".ptr, i, arr.xs[i]);
   }
 
+  var array = [1, 2, 3, 4, 5];
+  for x in array {
+    printf("%d\n".ptr, x);
+  }
+
   return 0;
 }

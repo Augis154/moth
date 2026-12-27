@@ -2585,7 +2585,8 @@ static void sema_stmt_while(SemaContext *ctx, AstStmt *stmt) {
   ctx->loop_depth--;
 }
 
-static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
+// Returns the type of the loop variable, `type_error` if the range is invalid.
+static Type *sema_for_range(SemaContext *ctx, AstStmt *stmt) {
   AstStmtFor *for_stmt = &stmt->stmt_for;
 
   Type *start_type = sema_expr(ctx, for_stmt->start);
@@ -2605,10 +2606,34 @@ static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
 
   sema_coerce(ctx, &for_stmt->start, index_type);
   sema_coerce(ctx, &for_stmt->end, index_type);
+  return index_type;
+}
+
+// Returns the element type and turns an array into a slice; `type_error` if it cannot be iterated over.
+static Type *sema_for_iterable(SemaContext *ctx, AstStmt *stmt) {
+  AstStmtFor *for_stmt = &stmt->stmt_for;
+
+  Type *type = sema_expr(ctx, for_stmt->iterable);
+  if (!type_is_iterable(type)) {
+    if (type != type_error) {
+      sema_error(ctx, stmt->loc, "Cannot iterate over '%s', which is not iterable", type_display_name(type));
+    }
+    return type_error;
+  }
+
+  Type *elem_type = type_elem(type);
+  if (type_is_array(type)) sema_coerce(ctx, &for_stmt->iterable, type_slice_of(ctx->comp_unit, elem_type));
+  return elem_type;
+}
+
+static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
+  AstStmtFor *for_stmt = &stmt->stmt_for;
+
+  Type *var_type = for_stmt->iterable ? sema_for_iterable(ctx, stmt) : sema_for_range(ctx, stmt);
 
   uint32_t outer_start = scope_enter(ctx);
 
-  for_stmt->symbol = sema_declare_local(ctx, for_stmt->index_var, index_type, stmt->loc);
+  for_stmt->symbol = sema_declare_local(ctx, for_stmt->var_name, var_type, stmt->loc);
   if (for_stmt->symbol) for_stmt->symbol->is_const = true;
 
   ctx->loop_depth++;

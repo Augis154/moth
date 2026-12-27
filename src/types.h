@@ -122,6 +122,8 @@ bool type_is_slice(Type *type);
 bool type_is_struct(Type *type);
 // An array, a slice or a raw pointer to sized elements
 bool type_is_indexable(Type *type);
+// An array or a slice: indexable, with a known length
+bool type_is_iterable(Type *type);
 // A struct or a slice
 bool type_has_fields(Type *type);
 // Values that are handled by their address instead of in a register

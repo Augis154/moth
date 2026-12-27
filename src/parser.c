@@ -1328,36 +1328,41 @@ static AstStmt *parse_stmt_while(Parser *parser) {
   return stmt;
 }
 
-// 'for' IDENT 'in' expression '..' expression block
+// 'for' IDENT 'in' expression [ '..' expression ] block
 static AstStmt *parse_stmt_for(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
 
   expect(parser, TOKEN_FOR);
 
-  const char *index_var = consume_identifier(parser, "Expected loop variable name after 'for'.");
-  if (!index_var) {
-    return NULL;
+  const char *var_name = consume_identifier(parser, "Expected loop variable name after 'for'.");
+  if (!var_name) return NULL;
+
+  if (!consume(parser, TOKEN_IN, "Expected 'in' after the loop variable.")) return NULL;
+
+  AstExpr *first = parse_expr(parser);
+  if (!first) return NULL;
+
+  AstExpr *start = NULL;
+  AstExpr *end = NULL;
+  AstExpr *iterable = NULL;
+
+  // `..` is not an operator, so `first` stops before it
+  if (match(parser, TOKEN_DOTDOT)) {
+    start = first;
+    end = parse_expr(parser);
+    if (!end) return NULL;
+  } else {
+    iterable = first;
   }
 
-  if (!consume(parser, TOKEN_IN, "Expected 'in' after the loop variable.")) {
-    return NULL;
-  }
-
-  AstExpr *start = parse_expr(parser);
-
-  if (!consume(parser, TOKEN_DOTDOT, "Expected '..' after the start of the range.")) {
-    return NULL;
-  }
-
-  AstExpr *end = parse_expr(parser);
   AstStmt *body = parse_stmt_block(parser);
-
-  if (!start || !end || !body) return NULL;
+  if (!body) return NULL;
 
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_FOR, start_loc);
-  stmt->stmt_for.index_var = index_var;
+  stmt->stmt_for.var_name = var_name;
   stmt->stmt_for.start = start;
   stmt->stmt_for.end = end;
+  stmt->stmt_for.iterable = iterable;
   stmt->stmt_for.body = body;
 
   return stmt;

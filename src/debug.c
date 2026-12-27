@@ -334,12 +334,19 @@ static void print_stmt(AstStmt *stmt, int depth) {
     print_labeled_stmt(depth + 1, "Body", stmt->stmt_while.body);
     return;
 
-  case AST_STMT_FOR:
-    printf("For Statement: %s\n", stmt->stmt_for.index_var);
-    print_labeled_expr(depth + 1, "Start", stmt->stmt_for.start);
-    print_labeled_expr(depth + 1, "End", stmt->stmt_for.end);
+  case AST_STMT_FOR: {
+    printf("For Statement: %s\n", stmt->stmt_for.var_name);
+
+    if (stmt->stmt_for.iterable) {
+      print_labeled_expr(depth + 1, "Iterable", stmt->stmt_for.iterable);
+    } else {
+      print_labeled_expr(depth + 1, "Start", stmt->stmt_for.start);
+      print_labeled_expr(depth + 1, "End", stmt->stmt_for.end);
+    }
+
     print_labeled_stmt(depth + 1, "Body", stmt->stmt_for.body);
     return;
+  }
 
   case AST_STMT_INVALID:
     printf("<invalid statement node>\n");

@@ -96,6 +96,10 @@ bool type_is_indexable(Type *type) {
   return type_is_array(type) || type_is_slice(type);
 }
 
+bool type_is_iterable(Type *type) {
+  return type_is_array(type) || type_is_slice(type);
+}
+
 bool type_has_fields(Type *type) {
   return type_is_struct(type) || type_is_slice(type);
 }
