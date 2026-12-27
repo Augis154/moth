@@ -7,9 +7,10 @@
 
 void debug_print_token(Token token);
 
-void debug_print_ast_expr(Arena *arena, AstExpr *root);
-void debug_print_ast_stmt(Arena *arena, AstStmt *stmt);
-void debug_print_ast_decl(Arena *arena, AstDecl *decl);
+void debug_print_ast_expr(AstExpr *expr);
+void debug_print_ast_stmt(AstStmt *stmt);
+void debug_print_ast_decl(AstDecl *decl);
+void debug_print_ast_program(AstProgram *program);
 
 void debug_print_ir_function(IrFunction *func);
 void debug_print_ir_module(IrModule *module);

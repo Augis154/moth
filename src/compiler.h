@@ -21,6 +21,14 @@ typedef struct {
   bool had_error;
 } CompilationUnit;
 
-bool compile_file(const char *input_path, const char *output_path);
+typedef struct {
+  const char *input_path;
+  const char *output_path;
+
+  bool print_ast;
+  bool print_ir;
+} CompileOptions;
+
+bool compile_file(const CompileOptions *options);
 
 #endif // COMPILER_H

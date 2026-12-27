@@ -1,5 +1,6 @@
 #include "compiler.h"
 
+#include "debug.h"
 #include "gen_ir.h"
 #include "gen_qbe.h"
 #include "lib/arena.h"
@@ -82,8 +83,8 @@ static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *f
 
 // Compilation pipeline
 
-static bool compile_unit(CompilationUnit *comp_unit, const char *input_path, const char *output_path) {
-  comp_unit_read_source_file(comp_unit, input_path);
+static bool compile_unit(CompilationUnit *comp_unit, const CompileOptions *options) {
+  comp_unit_read_source_file(comp_unit, options->input_path);
   if (comp_unit->had_error) return false;
 
   Parser parser;
@@ -91,6 +92,9 @@ static bool compile_unit(CompilationUnit *comp_unit, const char *input_path, con
 
   AstProgram *program = parse_program(&parser);
   if (comp_unit->had_error) return false;
+
+  // Printed before sema changes the tree, so a program with type errors is shown too
+  if (options->print_ast) debug_print_ast_program(program);
 
   SemaContext sema_ctx;
   sema_init(&sema_ctx, comp_unit);
@@ -109,18 +113,20 @@ static bool compile_unit(CompilationUnit *comp_unit, const char *input_path, con
   sema_free(&sema_ctx);
   arena_free(&comp_unit->arena);
 
-  bool ok = gen_qbe(output_path, ir_ctx.module);
+  if (options->print_ir) debug_print_ir_module(ir_ctx.module);
+
+  bool ok = gen_qbe(options->output_path, ir_ctx.module);
 
   gen_ir_free(&ir_ctx);
 
   return ok;
 }
 
-bool compile_file(const char *input_path, const char *output_path) {
+bool compile_file(const CompileOptions *options) {
   CompilationUnit comp_unit;
   comp_unit_init(&comp_unit);
 
-  bool ok = compile_unit(&comp_unit, input_path, output_path);
+  bool ok = compile_unit(&comp_unit, options);
   comp_unit_free(&comp_unit);
 
   return ok;

@@ -1,6 +1,7 @@
 #include "debug.h"
 
 #include "lib/array.h"
+#include "types.h"
 
 #include <stdio.h>
 
@@ -8,12 +9,9 @@ static const char *token_strings[TOKEN_COUNT];
 static const char *unop_strings[];
 static const char *binop_strings[];
 static const char *logicop_strings[];
+static const char *ir_op_strings[];
 
 // Token printing functions
-
-static void print_indent(int indent) {
-  printf("%*s", indent * 2, "");
-}
 
 static const char *render_token_kind(TokenKind kind) {
   if (kind < 0 || kind >= TOKEN_COUNT) {
@@ -39,177 +37,201 @@ void debug_print_token(Token token) {
 
 // AST printing functions
 
-void debug_print_ast_expr(Arena *arena, AstExpr *expr) {
+static void print_ast_type(const AstType *ast_type) {
+  switch (ast_type->kind) {
+  case AST_TYPE_NAMED:
+    printf("%s", ast_type->type_named.name);
+    return;
+  case AST_TYPE_POINTER:
+    printf("*");
+    return print_ast_type(ast_type->type_pointer.base_type);
+  case AST_TYPE_RAW_POINTER:
+    printf("[*]");
+    return print_ast_type(ast_type->type_raw_pointer.base_type);
+
+  case AST_TYPE_ARRAY:
+    // An inferred length has no expression, which prints as `_`
+    printf("[");
+    debug_print_ast_expr(ast_type->type_array.length_expr);
+    printf("]");
+    return print_ast_type(ast_type->type_array.elem_type);
+  case AST_TYPE_SLICE:
+    printf("[]");
+    return print_ast_type(ast_type->type_slice.elem_type);
+
+  case AST_TYPE_INVALID:
+    printf("<invalid type node>");
+    return;
+  }
+
+  printf("<unknown type node>");
+}
+
+// Anything but printable ASCII is printed as `\xNN`.
+static void print_string(const char *data, uint32_t length) {
+  printf("\"");
+  for (uint32_t i = 0; i < length; i++) {
+    uint8_t byte = (uint8_t)data[i];
+    bool is_plain = byte >= 32 && byte < 127 && byte != '"' && byte != '\\';
+    printf(is_plain ? "%c" : "\\x%02X", byte);
+  }
+  printf("\"");
+}
+
+static void print_literal(const AstExprLiteral *literal) {
+  switch (literal->kind) {
+  case AST_LITERAL_INT:
+    printf("%s%lu", literal->int_value.negative ? "-" : "", (unsigned long)literal->int_value.magnitude);
+    return;
+  case AST_LITERAL_FLOAT:
+    printf("%f", literal->float_value);
+    return;
+  case AST_LITERAL_CHAR:
+    if (literal->code_point >= 32 && literal->code_point < 127) {
+      printf("'%c'", (char)literal->code_point);
+    } else {
+      printf("'U+%04X'", literal->code_point);
+    }
+    return;
+  case AST_LITERAL_STRING:
+    return print_string(literal->string_value.data, literal->string_value.length);
+  case AST_LITERAL_TRUE:
+    printf("true");
+    return;
+  case AST_LITERAL_FALSE:
+    printf("false");
+    return;
+  case AST_LITERAL_NULL:
+    printf("null");
+    return;
+  case AST_LITERAL_UNDEF:
+    printf("undef");
+    return;
+  }
+
+  printf("<unknown literal type>");
+}
+
+// Prints `(name a b ...)`.
+static void print_expr_list(const char *name, AstExpr **exprs, size_t count) {
+  printf("(%s", name);
+  for (size_t i = 0; i < count; i++) {
+    printf(" ");
+    debug_print_ast_expr(exprs[i]);
+  }
+  printf(")");
+}
+
+// The arguments after the name are the expressions to list
+#define print_exprs(name, ...)                                                                              \
+  print_expr_list(name, (AstExpr *[]){__VA_ARGS__}, sizeof((AstExpr *[]){__VA_ARGS__}) / sizeof(AstExpr *))
+
+static void print_array_literal(const AstExprArrayLiteral *array_literal) {
+  if (array_literal->is_repeat) {
+    print_exprs("array-repeat", array_literal->repeat.value, array_literal->repeat.length_expr);
+    return;
+  }
+
+  printf("(array-literal");
+  for (uint32_t i = 0; i < array_literal->list.element_count; i++) {
+    const AstArrayElement *element = &array_literal->list.elements[i];
+
+    printf(" ");
+    if (element->index_expr) {
+      print_exprs("sparse", element->index_expr, element->value);
+    } else {
+      debug_print_ast_expr(element->value);
+    }
+  }
+  printf(")");
+}
+
+static void print_struct_literal(const AstExprStructLiteral *struct_literal) {
+  // The parser only builds a named type for a struct literal
+  printf("(struct-literal %s", struct_literal->type ? struct_literal->type->type_named.name : ".");
+  for (uint32_t i = 0; i < struct_literal->field_count; i++) {
+    const AstExprStructLiteralField *field = &struct_literal->fields[i];
+
+    printf(" ");
+    if (field->name) {
+      print_exprs(field->name, field->value);
+    } else {
+      debug_print_ast_expr(field->value);
+    }
+  }
+  printf(")");
+}
+
+void debug_print_ast_expr(AstExpr *expr) {
+  // A slice bound or an array length that was left out
   if (!expr) {
-    printf("<null expr>\n");
+    printf("_");
     return;
   }
 
   switch (expr->kind) {
   case AST_EXPR_LITERAL:
-    switch (expr->expr_literal.kind) {
-    case AST_LITERAL_INT:
-      printf("%s%lu",
-             expr->expr_literal.int_value.negative ? "-" : "",
-             (unsigned long)expr->expr_literal.int_value.magnitude);
-      return;
-    case AST_LITERAL_FLOAT:
-      printf("%f", expr->expr_literal.float_value);
-      return;
-    case AST_LITERAL_CHAR:
-      if (expr->expr_literal.code_point >= 32 && expr->expr_literal.code_point < 127)
-        printf("'%c'", (char)expr->expr_literal.code_point);
-      else
-        printf("'U+%04X'", expr->expr_literal.code_point);
-      return;
-    case AST_LITERAL_STRING:
-      printf("\"%.*s\"", expr->expr_literal.string_value.length, expr->expr_literal.string_value.data);
-      return;
-    case AST_LITERAL_TRUE:
-      printf("true");
-      return;
-    case AST_LITERAL_FALSE:
-      printf("false");
-      return;
-    case AST_LITERAL_NULL:
-      printf("null");
-      return;
-    case AST_LITERAL_UNDEF:
-      printf("undef");
-      return;
-    }
-    printf("<unknown literal type>");
-    return;
-
+    return print_literal(&expr->expr_literal);
   case AST_EXPR_IDENTIFIER:
     printf("%s", expr->expr_identifier.name);
     return;
 
   case AST_EXPR_ARRAY_LITERAL:
-    printf("(array-literal ");
-    if (expr->expr_array_literal.is_repeat) {
-      printf("(repeat ");
-      debug_print_ast_expr(arena, expr->expr_array_literal.repeat.value);
-      printf(" ");
-      debug_print_ast_expr(arena, expr->expr_array_literal.repeat.length_expr);
-      printf(")");
-    } else {
-      printf("(list ");
-      for (uint32_t i = 0; i < expr->expr_array_literal.list.element_count; i++) {
-        AstArrayElement *elem = &expr->expr_array_literal.list.elements[i];
-        if (elem->index_expr) {
-          printf("(sparse ");
-          debug_print_ast_expr(arena, elem->index_expr);
-          printf(" ");
-          debug_print_ast_expr(arena, elem->value);
-          printf(")");
-        } else {
-          debug_print_ast_expr(arena, elem->value);
-        }
-        if (i < expr->expr_array_literal.list.element_count - 1) {
-          printf(" ");
-        }
-      }
-      printf(")");
-    }
-    printf(")");
-    return;
-
+    return print_array_literal(&expr->expr_array_literal);
   case AST_EXPR_STRUCT_LITERAL:
-    // The parser only builds a named type for a struct literal
-    printf("(struct-literal %s",
-           expr->expr_struct_literal.type ? expr->expr_struct_literal.type->type_named.name : ".");
-    for (uint32_t i = 0; i < expr->expr_struct_literal.field_count; i++) {
-      AstExprStructLiteralField *field = &expr->expr_struct_literal.fields[i];
-      printf(" (%s ", field->name);
-      debug_print_ast_expr(arena, field->value);
-      printf(")");
-    }
-    printf(")");
-    return;
+    return print_struct_literal(&expr->expr_struct_literal);
 
   case AST_EXPR_ADDR_OF:
-    printf("(& ");
-    debug_print_ast_expr(arena, expr->expr_addr_of.operand);
-    printf(")");
-    return;
-
+    return print_exprs("&", expr->expr_addr_of.operand);
   case AST_EXPR_DEREF:
-    printf("(.* ");
-    debug_print_ast_expr(arena, expr->expr_deref.operand);
-    printf(")");
-    return;
-
+    return print_exprs(".*", expr->expr_deref.operand);
   case AST_EXPR_SUBSCRIPT:
-    printf("([] ");
-    debug_print_ast_expr(arena, expr->expr_subscript.target);
-    printf(" ");
-    debug_print_ast_expr(arena, expr->expr_subscript.index);
-    printf(")");
-    return;
-
+    return print_exprs("[]", expr->expr_subscript.target, expr->expr_subscript.index);
   case AST_EXPR_SLICE:
-    printf("([: ");
-    debug_print_ast_expr(arena, expr->expr_slice.target);
-    printf(" ");
-    debug_print_ast_expr(arena, expr->expr_slice.start);
-    printf(" ");
-    debug_print_ast_expr(arena, expr->expr_slice.end);
-    printf(")");
-    return;
+    return print_exprs("[:]", expr->expr_slice.target, expr->expr_slice.start, expr->expr_slice.end);
 
   case AST_EXPR_MEMBER:
     printf("(. ");
-    debug_print_ast_expr(arena, expr->expr_member.object);
-    printf(" %s", expr->expr_member.member);
-    printf(")");
+    debug_print_ast_expr(expr->expr_member.object);
+    printf(" %s)", expr->expr_member.member);
     return;
 
   case AST_EXPR_CALL:
     printf("(call ");
-    debug_print_ast_expr(arena, expr->expr_call.callee);
+    debug_print_ast_expr(expr->expr_call.callee);
     for (uint32_t i = 0; i < expr->expr_call.arg_count; i++) {
       printf(" ");
-      debug_print_ast_expr(arena, expr->expr_call.args[i]);
+      debug_print_ast_expr(expr->expr_call.args[i]);
     }
     printf(")");
     return;
 
   case AST_EXPR_UNARY:
-    printf("(%s ", unop_strings[expr->expr_unary.op]);
-    debug_print_ast_expr(arena, expr->expr_unary.operand);
-    printf(")");
-    return;
-
+    return print_exprs(unop_strings[expr->expr_unary.op], expr->expr_unary.operand);
   case AST_EXPR_BINARY:
-    printf("(%s ", binop_strings[expr->expr_binary.op]);
-    debug_print_ast_expr(arena, expr->expr_binary.left);
-    printf(" ");
-    debug_print_ast_expr(arena, expr->expr_binary.right);
-    printf(")");
-    return;
-
+    return print_exprs(binop_strings[expr->expr_binary.op], expr->expr_binary.left, expr->expr_binary.right);
   case AST_EXPR_LOGICAL:
-    printf("(%s ", logicop_strings[expr->expr_logical.op]);
-    debug_print_ast_expr(arena, expr->expr_logical.left);
-    printf(" ");
-    debug_print_ast_expr(arena, expr->expr_logical.right);
-    printf(")");
-    return;
+    return print_exprs(logicop_strings[expr->expr_logical.op], expr->expr_logical.left, expr->expr_logical.right);
 
   case AST_EXPR_CAST:
-    printf("(cast ");
-    debug_print_ast_expr(arena, expr->expr_cast.operand);
+    // Sema adds the implicit casts, which have no written type
+    printf(expr->expr_cast.implicit ? "(implicit-cast " : "(cast ");
+    debug_print_ast_expr(expr->expr_cast.operand);
+    printf(" ");
+    if (expr->expr_cast.target_type) {
+      print_ast_type(expr->expr_cast.target_type);
+    } else {
+      printf("%s", type_display_name(expr->type));
+    }
     printf(")");
     return;
 
-  case AST_EXPR_ASSIGN:
-    printf("(%s= ", expr->expr_assign.is_compound ? binop_strings[expr->expr_assign.compound_op] : "");
-    debug_print_ast_expr(arena, expr->expr_assign.target);
-    printf(" ");
-    debug_print_ast_expr(arena, expr->expr_assign.value);
-    printf(")");
-    return;
+  case AST_EXPR_ASSIGN: {
+    char name[8];
+    const char *op = expr->expr_assign.is_compound ? binop_strings[expr->expr_assign.compound_op] : "";
+    snprintf(name, sizeof(name), "%s=", op);
+    return print_exprs(name, expr->expr_assign.target, expr->expr_assign.value);
+  }
 
   case AST_EXPR_INVALID:
     printf("<invalid expr node>");
@@ -219,7 +241,44 @@ void debug_print_ast_expr(Arena *arena, AstExpr *expr) {
   printf("<unknown expr node type>");
 }
 
-void debug_print_ast_stmt(Arena *arena, AstStmt *stmt) {
+static void print_indent(int depth) {
+  printf("%*s", depth * 2, "");
+}
+
+// Prints `label: expr` on a line of its own.
+static void print_labeled_expr(int depth, const char *label, AstExpr *expr) {
+  print_indent(depth);
+  printf("%s: ", label);
+  debug_print_ast_expr(expr);
+  printf("\n");
+}
+
+static void print_stmt(AstStmt *stmt, int depth);
+
+// Prints `label:` and the statement below it, one level deeper.
+static void print_labeled_stmt(int depth, const char *label, AstStmt *stmt) {
+  print_indent(depth);
+  printf("%s:\n", label);
+  print_stmt(stmt, depth + 1);
+}
+
+// Prints `label: name: type = value` and ends the line; the type and the value can be NULL.
+static void print_typed_name(const char *label, const char *name, const AstType *ast_type, AstExpr *value) {
+  printf("%s: %s", label, name);
+  if (ast_type) {
+    printf(": ");
+    print_ast_type(ast_type);
+  }
+  if (value) {
+    printf(" = ");
+    debug_print_ast_expr(value);
+  }
+  printf("\n");
+}
+
+static void print_stmt(AstStmt *stmt, int depth) {
+  print_indent(depth);
+
   if (!stmt) {
     printf("<null stmt>\n");
     return;
@@ -229,38 +288,25 @@ void debug_print_ast_stmt(Arena *arena, AstStmt *stmt) {
   case AST_STMT_BLOCK:
     printf("Block Statement:\n");
     for (uint32_t i = 0; i < stmt->stmt_block.stmt_count; i++) {
-      print_indent(1);
-      printf("Statement %u:\n", i);
-      print_indent(2);
-      debug_print_ast_stmt(arena, stmt->stmt_block.stmts[i]);
+      print_stmt(stmt->stmt_block.stmts[i], depth + 1);
     }
     return;
 
   case AST_STMT_EXPRESSION:
-    printf("Expression Statement:\n");
-    print_indent(1);
-    debug_print_ast_expr(arena, stmt->stmt_expression.expression);
+    printf("Expression Statement: ");
+    debug_print_ast_expr(stmt->stmt_expression.expression);
     printf("\n");
     return;
 
-  case AST_STMT_LOCAL_VAR:
-    printf("%s Declaration: %s\n", stmt->stmt_local_var.is_const ? "Constant" : "Variable", stmt->stmt_local_var.name);
-    if (stmt->stmt_local_var.init) {
-      print_indent(1);
-      printf("Init: ");
-      debug_print_ast_expr(arena, stmt->stmt_local_var.init);
-      printf("\n");
-    }
-    return;
+  case AST_STMT_LOCAL_VAR: {
+    const AstStmtLocalVar *local_var_stmt = &stmt->stmt_local_var;
+    const char *label = local_var_stmt->is_const ? "Constant Declaration" : "Variable Declaration";
+    return print_typed_name(label, local_var_stmt->name, local_var_stmt->type, local_var_stmt->init);
+  }
 
   case AST_STMT_RETURN:
-    printf("Return Statement:\n");
-    if (stmt->stmt_return.value) {
-      print_indent(1);
-      printf("Value: ");
-      debug_print_ast_expr(arena, stmt->stmt_return.value);
-      printf("\n");
-    }
+    printf("Return Statement\n");
+    if (stmt->stmt_return.value) print_labeled_expr(depth + 1, "Value", stmt->stmt_return.value);
     return;
   case AST_STMT_BREAK:
     printf("Break Statement\n");
@@ -271,29 +317,15 @@ void debug_print_ast_stmt(Arena *arena, AstStmt *stmt) {
 
   case AST_STMT_IF:
     printf("If Statement:\n");
-    print_indent(1);
-    printf("Condition: ");
-    debug_print_ast_expr(arena, stmt->stmt_if.condition);
-    printf("\n");
-    print_indent(1);
-    printf("Then Branch:\n");
-    debug_print_ast_stmt(arena, stmt->stmt_if.then_branch);
-    if (stmt->stmt_if.else_branch) {
-      print_indent(1);
-      printf("Else Branch:\n");
-      debug_print_ast_stmt(arena, stmt->stmt_if.else_branch);
-    }
+    print_labeled_expr(depth + 1, "Condition", stmt->stmt_if.condition);
+    print_labeled_stmt(depth + 1, "Then Branch", stmt->stmt_if.then_branch);
+    if (stmt->stmt_if.else_branch) print_labeled_stmt(depth + 1, "Else Branch", stmt->stmt_if.else_branch);
     return;
 
   case AST_STMT_WHILE:
     printf("While Statement:\n");
-    print_indent(1);
-    printf("Condition: ");
-    debug_print_ast_expr(arena, stmt->stmt_while.condition);
-    printf("\n");
-    print_indent(1);
-    printf("Body:\n");
-    debug_print_ast_stmt(arena, stmt->stmt_while.body);
+    print_labeled_expr(depth + 1, "Condition", stmt->stmt_while.condition);
+    print_labeled_stmt(depth + 1, "Body", stmt->stmt_while.body);
     return;
 
   case AST_STMT_INVALID:
@@ -304,7 +336,11 @@ void debug_print_ast_stmt(Arena *arena, AstStmt *stmt) {
   printf("<unknown statement type>\n");
 }
 
-void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
+void debug_print_ast_stmt(AstStmt *stmt) {
+  print_stmt(stmt, 0);
+}
+
+void debug_print_ast_decl(AstDecl *decl) {
   if (!decl) {
     printf("<null decl>\n");
     return;
@@ -316,48 +352,38 @@ void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
     for (uint32_t i = 0; i < decl->decl_struct.field_count; i++) {
       AstStructField *field = &decl->decl_struct.fields[i];
       print_indent(1);
-      printf("Field: %s", field->name);
-      if (field->default_value) {
-        printf(" = ");
-        debug_print_ast_expr(arena, field->default_value);
-      }
-      printf("\n");
+      print_typed_name("Field", field->name, field->type, field->default_value);
     }
     return;
 
-  case AST_DECL_GLOBAL_VAR:
-    printf("%sGlobal %s Declaration: %s\n",
-           decl->decl_global_var.is_extern ? "Extern " : "",
-           decl->decl_global_var.is_const ? "Constant" : "Variable",
-           decl->decl_global_var.name);
-    if (decl->decl_global_var.init) {
-      print_indent(1);
-      printf("Init: ");
-      debug_print_ast_expr(arena, decl->decl_global_var.init);
-      printf("\n");
-    }
-    return;
+  case AST_DECL_GLOBAL_VAR: {
+    const AstDeclGlobalVar *var_decl = &decl->decl_global_var;
+    const char *label = var_decl->is_const ? "Global Constant Declaration" : "Global Variable Declaration";
+    if (var_decl->is_extern) printf("Extern ");
+    return print_typed_name(label, var_decl->name, var_decl->type, var_decl->init);
+  }
 
   case AST_DECL_FUNCTION:
-    printf("%s%sFunction Declaration: %s\n",
+    printf("%s%sFunction Declaration: ",
            decl->decl_function.is_extern ? "Extern " : "",
-           decl->decl_function.is_variadic ? "Variadic " : "",
-           decl->decl_function.name);
+           decl->decl_function.is_variadic ? "Variadic " : "");
+    if (decl->decl_function.owner) {
+      print_ast_type(decl->decl_function.owner);
+      printf(".");
+    }
+    printf("%s", decl->decl_function.name);
+    if (decl->decl_function.return_type) {
+      printf(" -> ");
+      print_ast_type(decl->decl_function.return_type);
+    }
+    printf("\n");
+
     for (uint32_t i = 0; i < decl->decl_function.param_count; i++) {
       AstParam *param = &decl->decl_function.params[i];
       print_indent(1);
-      printf("Param: %s", param->name);
-      if (param->default_value) {
-        printf(" = ");
-        debug_print_ast_expr(arena, param->default_value);
-      }
-      printf("\n");
+      print_typed_name("Param", param->name, param->type, param->default_value);
     }
-    if (decl->decl_function.is_extern) return;
-
-    print_indent(1);
-    printf("Body:\n");
-    debug_print_ast_stmt(arena, decl->decl_function.body);
+    if (!decl->decl_function.is_extern) print_labeled_stmt(1, "Body", decl->decl_function.body);
     return;
 
   case AST_DECL_INVALID:
@@ -366,6 +392,12 @@ void debug_print_ast_decl(Arena *arena, AstDecl *decl) {
   }
 
   printf("<unknown declaration type>\n");
+}
+
+void debug_print_ast_program(AstProgram *program) {
+  for (size_t i = 0; i < program->decl_count; i++) {
+    debug_print_ast_decl(program->decls[i]);
+  }
 }
 
 // IR printing functions
@@ -399,220 +431,165 @@ static const char *reg_type_name(const IrFunction *func, IrReg reg) {
   return reg.id < da_len(func->reg_types) ? ir_type_name(func->reg_types[reg.id]) : "?";
 }
 
+static void print_ir_call(const IrFunction *func, const IrCall *call) {
+  printf("CALL %s(", call->callee);
+  for (uint32_t i = 0; i < call->arg_count; i++) {
+    if (i > 0) printf(", ");
+    if (call->is_variadic && i == call->fixed_count) printf("..., ");
+
+    printf("r%u:%s", call->args[i].id, reg_type_name(func, call->args[i]));
+  }
+  if (call->is_variadic && call->arg_count == call->fixed_count) printf(", ...");
+  printf(")");
+}
+
+// Prints an instruction without its result.
+static void print_ir_op(const IrFunction *func, const IrInstr *instr) {
+  switch (instr->op) {
+  case IR_OP_NONE:
+    printf("<none>");
+    return;
+
+  // Define a register from a constant or another register
+  case IR_OP_LOAD_INT:
+    printf("%ld", instr->int_lit);
+    return;
+  case IR_OP_LOAD_FLOAT:
+    printf("%g", instr->float_lit);
+    return;
+  case IR_OP_GLOBAL_ADDR:
+    printf("GLOBAL_ADDR data[%u]", instr->data.id);
+    return;
+  case IR_OP_COPY:
+    printf("r%u", instr->arg1.id);
+    return;
+
+  // Memory
+  case IR_OP_ALLOC:
+    printf("ALLOC %u align %u", instr->alloc.size, instr->alloc.alignment);
+    return;
+  case IR_OP_LOAD:
+    printf("LOAD [r%u]", instr->arg1.id);
+    return;
+  case IR_OP_STORE:
+    printf("STORE [r%u] = r%u:%s", instr->arg2.id, instr->arg1.id, reg_type_name(func, instr->arg1));
+    return;
+  case IR_OP_MEMCPY:
+    printf("MEMCPY src=[r%u], dst=[r%u], size=%ld", instr->arg1.id, instr->arg2.id, instr->int_lit);
+    return;
+
+  // Unary arithmetic and logic
+  case IR_OP_NEGATE:
+  case IR_OP_NOT:
+  case IR_OP_BIT_NOT:
+    printf("%sr%u", ir_op_strings[instr->op], instr->arg1.id);
+    return;
+
+  // Binary arithmetic, comparisons and bitwise operations
+  case IR_OP_ADD:
+  case IR_OP_SUB:
+  case IR_OP_MUL:
+  case IR_OP_DIV:
+  case IR_OP_MOD:
+  case IR_OP_CMP_EQ:
+  case IR_OP_CMP_NE:
+  case IR_OP_CMP_LT:
+  case IR_OP_CMP_GT:
+  case IR_OP_CMP_LE:
+  case IR_OP_CMP_GE:
+  case IR_OP_BIT_OR:
+  case IR_OP_BIT_XOR:
+  case IR_OP_BIT_AND:
+  case IR_OP_SHL:
+  case IR_OP_SHR:
+    printf("r%u %s r%u", instr->arg1.id, ir_op_strings[instr->op], instr->arg2.id);
+    return;
+
+  // Conversions
+  case IR_OP_ITOF:
+  case IR_OP_FTOI:
+  case IR_OP_SEXT:
+  case IR_OP_ZEXT:
+  case IR_OP_TRUNC:
+  case IR_OP_FEXT:
+  case IR_OP_FTRUNC:
+    printf("%s r%u", ir_op_strings[instr->op], instr->arg1.id);
+    return;
+
+  // Control flow within a function
+  case IR_OP_LABEL:
+    printf("@l%u:", instr->target.id);
+    return;
+  case IR_OP_JUMP:
+    printf("JUMP @l%u", instr->target.id);
+    return;
+  case IR_OP_JNZ:
+    printf("JNZ r%u, @l%u, @l%u", instr->arg1.id, instr->target_true.id, instr->target_false.id);
+    return;
+
+  // Calls and returns
+  case IR_OP_CALL:
+    return print_ir_call(func, &instr->call);
+  case IR_OP_RETURN:
+    printf("RETURN");
+    if (instr->arg1.id != IR_NULL_REG.id) printf(" r%u", instr->arg1.id);
+    return;
+  }
+
+  printf("<unknown instruction>");
+}
+
 void debug_print_ir_function(IrFunction *func) {
   for (size_t i = 0; i < da_len(func->instrs); i++) {
-    IrInstr *instr = &func->instrs[i];
+    const IrInstr *instr = &func->instrs[i];
 
-    switch (instr->op) {
-    case IR_OP_NONE:
-      printf("%zu: <none>\n", i);
-      continue;
+    printf("%4zu  ", i);
 
-    // Define a register from a constant or another register
-    case IR_OP_LOAD_INT:
-      printf("%zu: r%u:%s = %ld\n", i, instr->result.id, reg_type_name(func, instr->result), instr->int_lit);
-      continue;
-
-    case IR_OP_LOAD_FLOAT:
-      printf("%zu: r%u:%s = %g\n", i, instr->result.id, reg_type_name(func, instr->result), instr->float_lit);
-      continue;
-
-    case IR_OP_GLOBAL_ADDR:
-      printf("%zu: r%u:%s = GLOBAL_ADDR data[%u]\n", i, instr->result.id, reg_type_name(func, instr->result), instr->data.id);
-      continue;
-
-    case IR_OP_COPY:
-      printf("%zu: r%u:%s = r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-
-    // Memory
-    case IR_OP_ALLOC:
-      printf("%zu: r%u:%s = ALLOC %u align %u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->alloc.size,
-             instr->alloc.alignment);
-      continue;
-    case IR_OP_LOAD:
-      printf("%zu: r%u:%s = LOAD [r%u]\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_STORE:
-      printf("%zu: STORE [r%u] = r%u:%s\n", i, instr->arg2.id, instr->arg1.id, reg_type_name(func, instr->arg1));
-      continue;
-    case IR_OP_MEMCPY:
-      printf("%zu: MEMCPY src=[r%u], dst=[r%u], size=%ld\n", i, instr->arg1.id, instr->arg2.id, instr->int_lit);
-      continue;
-
-    // Unary arithmetic and logic
-    case IR_OP_NEGATE:
-      printf("%zu: r%u:%s = -r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_NOT:
-      printf("%zu: r%u:%s = !r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-
-    // Binary arithmetic
-    case IR_OP_ADD:
-      printf(
-        "%zu: r%u:%s = r%u + r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_SUB:
-      printf(
-        "%zu: r%u:%s = r%u - r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_MUL:
-      printf(
-        "%zu: r%u:%s = r%u * r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_DIV:
-      printf(
-        "%zu: r%u:%s = r%u / r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_MOD:
-      printf("%zu: r%u:%s = r%u %% r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-
-    // Comparisons; the result is a bool
-    case IR_OP_CMP_EQ:
-      printf("%zu: r%u:%s = r%u == r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-    case IR_OP_CMP_NE:
-      printf("%zu: r%u:%s = r%u != r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-    case IR_OP_CMP_LT:
-      printf(
-        "%zu: r%u:%s = r%u < r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_CMP_GT:
-      printf(
-        "%zu: r%u:%s = r%u > r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_CMP_LE:
-      printf("%zu: r%u:%s = r%u <= r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-    case IR_OP_CMP_GE:
-      printf("%zu: r%u:%s = r%u >= r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-
-    // Bitwise operations
-    case IR_OP_BIT_NOT:
-      printf("%zu: r%u:%s = ~r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_BIT_OR:
-      printf(
-        "%zu: r%u:%s = r%u | r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_BIT_XOR:
-      printf(
-        "%zu: r%u:%s = r%u ^ r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_BIT_AND:
-      printf(
-        "%zu: r%u:%s = r%u & r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id, instr->arg2.id);
-      continue;
-    case IR_OP_SHL:
-      printf("%zu: r%u:%s = r%u << r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-    case IR_OP_SHR:
-      printf("%zu: r%u:%s = r%u >> r%u\n",
-             i,
-             instr->result.id,
-             reg_type_name(func, instr->result),
-             instr->arg1.id,
-             instr->arg2.id);
-      continue;
-
-    // Conversions between integer and float
-    case IR_OP_ITOF:
-      printf("%zu: r%u:%s = ITOF r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_FTOI:
-      printf("%zu: r%u:%s = FTOI r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-
-    // Conversions that change the width of an integer
-    case IR_OP_SEXT:
-      printf("%zu: r%u:%s = SEXT r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_ZEXT:
-      printf("%zu: r%u:%s = ZEXT r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_TRUNC:
-      printf("%zu: r%u:%s = TRUNC r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    // Conversions that change the width of a float
-    case IR_OP_FEXT:
-      printf("%zu: r%u:%s = FEXT r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-    case IR_OP_FTRUNC:
-      printf("%zu: r%u:%s = FTRUNC r%u\n", i, instr->result.id, reg_type_name(func, instr->result), instr->arg1.id);
-      continue;
-
-    // Control flow within a function
-    case IR_OP_LABEL:
-      printf("%zu: @l%u:\n", i, instr->target.id);
-      continue;
-    case IR_OP_JUMP:
-      printf("%zu: JUMP @l%u\n", i, instr->target.id);
-      continue;
-    case IR_OP_JNZ:
-      printf("%zu: JNZ r%u, @l%u, @l%u\n", i, instr->arg1.id, instr->target_true.id, instr->target_false.id);
-      continue;
-
-    // Calls and returns
-    case IR_OP_CALL:
-      printf("%zu: CALL r%u:%s, %s(", i, instr->result.id, reg_type_name(func, instr->result), instr->call.callee);
-      for (uint32_t j = 0; j < instr->call.arg_count; j++) {
-        if (j > 0) printf(", ");
-        if (instr->call.is_variadic && j == instr->call.fixed_count) printf("..., ");
-
-        printf("r%u:%s", instr->call.args[j].id, reg_type_name(func, instr->call.args[j]));
-      }
-      if (instr->call.is_variadic && instr->call.arg_count == instr->call.fixed_count) printf(", ...");
-      printf(")\n");
-      continue;
-    case IR_OP_RETURN:
-      if (instr->arg1.id == IR_NULL_REG.id) {
-        printf("%zu: RETURN\n", i);
-      } else {
-        printf("%zu: RETURN r%u\n", i, instr->arg1.id);
-      }
-      continue;
+    // A call to a void function has a result register too, but no value
+    if (!ir_type_is_void(func->reg_types[instr->result.id])) {
+      printf("r%u:%s = ", instr->result.id, reg_type_name(func, instr->result));
     }
 
-    printf("%zu: Unknown instruction\n", i);
+    print_ir_op(func, instr);
+    printf("\n");
   }
+}
+
+// Prints the bytes of a global in hex, with `data[N]` in place of the address of another item.
+static void print_ir_bytes(const IrData *data) {
+  size_t reloc_index = 0;
+
+  printf("{");
+  for (uint32_t i = 0; i < data->size;) {
+    if (reloc_index < da_len(data->relocs) && data->relocs[reloc_index].offset == i) {
+      printf(" data[%u]", data->relocs[reloc_index++].target.id);
+      i += 8;
+    } else {
+      printf(" %02X", data->bytes[i++]);
+    }
+  }
+  printf(" }");
+}
+
+// GLOBAL_ADDR names a data item by this index.
+static void print_ir_data(const IrData *data, size_t index) {
+  printf("Data[%zu]: %s", index, data->name);
+
+  if (data->is_extern) {
+    printf(" extern\n");
+    return;
+  }
+
+  printf(" = size %u align %u ", data->size, data->alignment);
+
+  if (data->bytes == NULL) {
+    printf("zeroed");
+  } else if (data->is_const) {
+    print_string((const char *)data->bytes, data->size); // Only string literals are const
+  } else {
+    print_ir_bytes(data);
+  }
+  printf("\n");
 }
 
 void debug_print_ir_module(IrModule *module) {
@@ -624,6 +601,10 @@ void debug_print_ir_module(IrModule *module) {
       printf("%s %s x%u", j > 0 ? "," : "", ir_type_name(agg->fields[j].type), agg->fields[j].count);
     }
     printf(" }\n");
+  }
+
+  for (size_t i = 0; i < da_len(module->data); i++) {
+    print_ir_data(&module->data[i], i);
   }
 
   for (size_t i = 0; i < da_len(module->functions); i++) {
@@ -677,4 +658,37 @@ static const char *binop_strings[] = {
 static const char *logicop_strings[] = {
   [LOGIC_OR] = "||",
   [LOGIC_AND] = "&&",
+};
+
+static const char *ir_op_strings[] = {
+  [IR_OP_NEGATE] = "-",
+  [IR_OP_NOT] = "!",
+  [IR_OP_BIT_NOT] = "~",
+
+  [IR_OP_ADD] = "+",
+  [IR_OP_SUB] = "-",
+  [IR_OP_MUL] = "*",
+  [IR_OP_DIV] = "/",
+  [IR_OP_MOD] = "%",
+
+  [IR_OP_CMP_EQ] = "==",
+  [IR_OP_CMP_NE] = "!=",
+  [IR_OP_CMP_LT] = "<",
+  [IR_OP_CMP_GT] = ">",
+  [IR_OP_CMP_LE] = "<=",
+  [IR_OP_CMP_GE] = ">=",
+
+  [IR_OP_BIT_OR] = "|",
+  [IR_OP_BIT_XOR] = "^",
+  [IR_OP_BIT_AND] = "&",
+  [IR_OP_SHL] = "<<",
+  [IR_OP_SHR] = ">>",
+
+  [IR_OP_ITOF] = "ITOF",
+  [IR_OP_FTOI] = "FTOI",
+  [IR_OP_SEXT] = "SEXT",
+  [IR_OP_ZEXT] = "ZEXT",
+  [IR_OP_TRUNC] = "TRUNC",
+  [IR_OP_FEXT] = "FEXT",
+  [IR_OP_FTRUNC] = "FTRUNC",
 };
