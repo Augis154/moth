@@ -376,6 +376,10 @@ static void qbe_write_instr(FILE *file, const IrModule *module, const IrFunction
       fprintf(file, "  ret %%r%u\n", instr.arg1.id);
     }
     return;
+
+  case IR_OP_TRAP:
+    fprintf(file, "  hlt\n");
+    return;
   }
 
   UNREACHABLE("qbe_write_instr: unhandled IR opcode");
@@ -426,6 +430,7 @@ static void qbe_write_result_ext(FILE *file, const IrFunction *func, IrInstr ins
   case IR_OP_JNZ:
   case IR_OP_CALL:
   case IR_OP_RETURN:
+  case IR_OP_TRAP:
     return;
   }
 

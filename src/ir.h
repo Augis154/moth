@@ -68,6 +68,9 @@ typedef enum {
   // Calls and returns
   IR_OP_CALL,
   IR_OP_RETURN,
+
+  // Stops the program
+  IR_OP_TRAP,
 } IrOp;
 
 typedef struct {

@@ -578,6 +578,10 @@ static void print_ir_op(const IrFunction *func, const IrInstr *instr) {
     printf("RETURN");
     if (instr->arg1.id != IR_NULL_REG.id) printf(" r%u", instr->arg1.id);
     return;
+
+  case IR_OP_TRAP:
+    printf("TRAP");
+    return;
   }
 
   printf("<unknown instruction>");

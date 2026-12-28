@@ -209,7 +209,7 @@ static void append_instr(IrGenContext *ctx, IrInstr instr) {
   IrFunction *func = get_current_function(ctx);
   da_append(func->instrs, instr);
 
-  if (instr.op == IR_OP_JUMP || instr.op == IR_OP_RETURN) {
+  if (instr.op == IR_OP_JUMP || instr.op == IR_OP_RETURN || instr.op == IR_OP_TRAP) {
     ctx->block_terminated = true;
   }
 }
