@@ -1112,6 +1112,8 @@ static void emit_stmt_match(IrGenContext *ctx, AstStmt *stmt) {
 
   if (match_stmt->default_body) {
     emit_stmt(ctx, match_stmt->default_body);
+  } else if (match_stmt->is_exhaustive) {
+    emit_ir_instr(ctx, IR_OP_TRAP);
   }
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);

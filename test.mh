@@ -33,6 +33,14 @@ enum Color {
   BLUE,
 }
 
+fn Color.to_hex(self: Color): u32 {
+  match self {
+    case Color.RED => return 0xFF0000;
+    case Color.GREEN => return 0x00FF00;
+    case Color.BLUE => return 0x0000FF;
+  }
+}
+
 fn main(): i64 {
   const arr: Array = .{ };
 
@@ -55,6 +63,9 @@ fn main(): i64 {
     case Color.GREEN => printf("Color is GREEN\n".ptr);
     case _ => printf("Default color\n".ptr);
   }
+
+  # var invalid_color = 10 as Color;
+  # invalid_color.to_hex(); # Will trap at runtime
 
   return 0;
 }

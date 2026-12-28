@@ -322,6 +322,8 @@ typedef struct {
   AstStmtMatchCase *cases;
   uint32_t case_count;
   AstStmt *default_body;
+
+  bool is_exhaustive; // Filled in by sema
 } AstStmtMatch;
 
 struct AstStmt_ {
