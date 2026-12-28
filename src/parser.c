@@ -160,6 +160,7 @@ static bool starts_statement(TokenKind kind) {
   case TOKEN_IF:
   case TOKEN_WHILE:
   case TOKEN_FOR:
+  case TOKEN_MATCH:
   case TOKEN_RETURN:
   case TOKEN_BREAK:
   case TOKEN_CONTINUE:
@@ -1400,7 +1401,101 @@ static AstStmt *parse_stmt_for(Parser *parser) {
   return stmt;
 }
 
-// statement := block | local_var | return | break | continue | if | while | for | expression ';'
+// Skips to the next 'case' of this match, or to its closing '}'
+static void skip_match_case(Parser *parser) {
+  uint32_t depth = 0;
+
+  while (!check(parser, TOKEN_EOF)) {
+    if (depth == 0 && (check(parser, TOKEN_CASE) || check(parser, TOKEN_RBRACE))) break;
+
+    if (check(parser, TOKEN_LBRACE) || check(parser, TOKEN_DOT_LBRACE)) depth++;
+    if (check(parser, TOKEN_RBRACE)) depth--;
+    advance(parser);
+  }
+
+  parser->panic_mode = false;
+}
+
+// 'case' ( '_' | expression ) '=>' statement  -- the pattern of '_' is NULL
+static bool parse_match_case(Parser *parser, AstStmtMatchCase *match_case) {
+  *match_case = (AstStmtMatchCase){0};
+
+  if (!match(parser, TOKEN_CASE)) {
+    error_at(parser, parser->current, "Expected 'case' in match statement.");
+    return false;
+  }
+
+  if (!match(parser, TOKEN_UNDERSCORE)) {
+    match_case->pattern = parse_expr(parser);
+    if (!match_case->pattern) return false;
+  }
+
+  if (!consume(parser, TOKEN_FAT_ARROW, "Expected '=>' after match pattern.")) return false;
+
+  if (check(parser, TOKEN_VAR) || check(parser, TOKEN_CONST)) {
+    error_at(parser, parser->current, "A match case cannot be a declaration.");
+    return false;
+  }
+
+  match_case->body = parse_stmt(parser);
+
+  return match_case->body && !parser->panic_mode;
+}
+
+// 'match' expression '{' { case } '}'
+static AstStmt *parse_stmt_match(Parser *parser) {
+  SourceLoc start_loc = parser->current.loc;
+
+  expect(parser, TOKEN_MATCH);
+
+  AstExpr *value = parse_expr(parser);
+  if (!value) return NULL;
+
+  consume(parser, TOKEN_LBRACE, "Expected '{' after match value.");
+
+  AstStmtMatchCase *cases = NULL;
+  bool cases_ok = true;
+  AstStmt *default_body = NULL;
+
+  while (!check(parser, TOKEN_RBRACE) && !check(parser, TOKEN_EOF)) {
+    Token case_token = parser->current;
+
+    AstStmtMatchCase match_case;
+    if (!parse_match_case(parser, &match_case)) {
+      skip_match_case(parser);
+      cases_ok = false;
+      continue;
+    }
+
+    if (default_body) {
+      error_at(parser, case_token, "No case can follow 'case _'.");
+      parser->panic_mode = false;
+      cases_ok = false;
+    }
+
+    if (match_case.pattern) {
+      da_append(cases, match_case);
+    } else {
+      default_body = match_case.body;
+    }
+  }
+
+  consume(parser, TOKEN_RBRACE, "Expected '}' after match.");
+
+  if (!cases_ok) {
+    da_free(cases);
+    return NULL;
+  }
+
+  AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_MATCH, start_loc);
+  stmt->stmt_match.value = value;
+  stmt->stmt_match.cases = move_to_arena(parser, cases, sizeof(AstStmtMatchCase), &stmt->stmt_match.case_count);
+  stmt->stmt_match.default_body = default_body;
+
+  return stmt;
+}
+
+// statement := block | local_var | return | break | continue | if | while | for | match | expression ';'
 AstStmt *parse_stmt(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_LBRACE:
@@ -1439,6 +1534,8 @@ AstStmt *parse_stmt(Parser *parser) {
     return parse_stmt_while(parser);
   case TOKEN_FOR:
     return parse_stmt_for(parser);
+  case TOKEN_MATCH:
+    return parse_stmt_match(parser);
 
   default:
     return parse_stmt_expression(parser);

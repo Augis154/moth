@@ -286,6 +286,7 @@ Token lexer_get_token(Lexer *lex) {
 
   case '=':
     if (match(lex, '=')) return new_token(lex, TOKEN_EQ);
+    if (match(lex, '>')) return new_token(lex, TOKEN_FAT_ARROW);
     return new_token(lex, TOKEN_ASSIGN);
   case '!':
     if (match(lex, '=')) return new_token(lex, TOKEN_NOT_EQ);

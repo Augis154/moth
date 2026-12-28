@@ -152,7 +152,8 @@ bool type_has_storage(Type *type) {
 }
 
 bool type_can_have_methods(Type *type) {
-  return type_is_struct(type) || ((type_is_numeric(type) || type_is_bool(type)) && !type_is_internal(type));
+  return type_is_struct(type) || type_is_enum(type) ||
+         ((type_is_numeric(type) || type_is_bool(type)) && !type_is_internal(type));
 }
 
 bool type_can_hold_address(Type *type) {

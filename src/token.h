@@ -66,6 +66,7 @@
   X(TOKEN_COLON, ":")       \
   X(TOKEN_SEMICOLON, ";")   \
                             \
+  X(TOKEN_FAT_ARROW, "=>")  \
   X(TOKEN_DOTDOT, "..")     \
   X(TOKEN_DOT_LBRACE, ".{") \
   X(TOKEN_ELLIPSIS, "...")
@@ -89,6 +90,8 @@
   X(TOKEN_ELSE, "else")         \
   X(TOKEN_WHILE, "while")       \
   X(TOKEN_FOR, "for")           \
+  X(TOKEN_MATCH, "match")       \
+  X(TOKEN_CASE, "case")         \
                                 \
   X(TOKEN_RETURN, "return")     \
   X(TOKEN_BREAK, "break")       \

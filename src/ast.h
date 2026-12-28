@@ -259,6 +259,7 @@ typedef enum {
   AST_STMT_IF,
   AST_STMT_WHILE,
   AST_STMT_FOR,
+  AST_STMT_MATCH,
 } AstStmtKind;
 
 typedef struct {
@@ -311,6 +312,18 @@ typedef struct {
   Symbol *index_symbol; // Filled in by sema
 } AstStmtFor;
 
+typedef struct {
+  AstExpr *pattern;
+  AstStmt *body;
+} AstStmtMatchCase;
+
+typedef struct {
+  AstExpr *value;
+  AstStmtMatchCase *cases;
+  uint32_t case_count;
+  AstStmt *default_body;
+} AstStmtMatch;
+
 struct AstStmt_ {
   AstStmtKind kind;
   SourceLoc loc;
@@ -325,6 +338,7 @@ struct AstStmt_ {
     AstStmtIf stmt_if;
     AstStmtWhile stmt_while;
     AstStmtFor stmt_for;
+    AstStmtMatch stmt_match;
   };
 };
 

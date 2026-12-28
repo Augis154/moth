@@ -350,6 +350,19 @@ static void print_stmt(AstStmt *stmt, int depth) {
     return;
   }
 
+  case AST_STMT_MATCH:
+    printf("Match Statement:\n");
+    print_labeled_expr(depth + 1, "Value", stmt->stmt_match.value);
+    for (uint32_t i = 0; i < stmt->stmt_match.case_count; i++) {
+      const AstStmtMatchCase *match_case = &stmt->stmt_match.cases[i];
+      print_labeled_expr(depth + 1, "Case", match_case->pattern);
+      print_stmt(match_case->body, depth + 2);
+    }
+    if (stmt->stmt_match.default_body) {
+      print_labeled_stmt(depth + 1, "Default", stmt->stmt_match.default_body);
+    }
+    return;
+
   case AST_STMT_INVALID:
     printf("<invalid statement node>\n");
     return;

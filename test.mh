@@ -36,7 +36,7 @@ enum Color {
 fn main(): i64 {
   const arr: Array = .{ };
 
-  arr.push(Color.RED as i32);
+  arr.push(Color.GREEN as i32);
   arr.push(2);
   arr.push(3);
 
@@ -47,6 +47,13 @@ fn main(): i64 {
   var array: [5]i8 = [1, 2, 3, 4, 5];
   for &x, i in array {
     printf("array[%ld] = %d\n".ptr, i, x.*);
+  }
+
+  var color = Color.BLUE;
+  match color {
+    case Color.RED => printf("Color is RED\n".ptr);
+    case Color.GREEN => printf("Color is GREEN\n".ptr);
+    case _ => printf("Default color\n".ptr);
   }
 
   return 0;

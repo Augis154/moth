@@ -300,7 +300,7 @@ static const char *describe_expr(const AstExpr *expr) {
   case AST_EXPR_SLICE:
     return "a slice";
   case AST_EXPR_MEMBER:
-    return "a member access";
+    return expr->constant && type_is_enum(expr->type) ? "an enum variant" : "a member access";
   case AST_EXPR_CALL:
     return "a function call result";
 
@@ -901,7 +901,8 @@ static Type *sema_expr_identifier(SemaContext *ctx, AstExpr *expr) {
   }
 
   if (sym->kind == SYMBOL_TYPE) {
-    sema_error(ctx, expr->loc, "'%s' is a type, not a value", identifier->name);
+    const char *kind = type_is_enum(sym->type) ? "an enum" : "a type";
+    sema_error(ctx, expr->loc, "'%s' is %s, not a value", identifier->name, kind);
     return type_error;
   }
 
@@ -2683,6 +2684,78 @@ static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
   scope_exit(ctx, outer_start);
 }
 
+// Reports case `index` if an earlier one has the same value.
+static void sema_check_duplicate_case(SemaContext *ctx, const AstStmtMatch *match_stmt, uint32_t index) {
+  const AstExpr *pattern = match_stmt->cases[index].pattern;
+  bool negative, earlier_negative;
+  uint64_t magnitude, earlier_magnitude;
+
+  if (!sema_int_literal_parts(pattern, &negative, &magnitude)) return;
+
+  for (uint32_t i = 0; i < index; i++) {
+    const AstExpr *earlier = match_stmt->cases[i].pattern;
+    if (!sema_int_literal_parts(earlier, &earlier_negative, &earlier_magnitude)) continue;
+    if (earlier_negative != negative || earlier_magnitude != magnitude) continue;
+
+    sema_error(ctx, pattern->loc, "Duplicate match case. Previous case at line %u", earlier->loc.line);
+    return;
+  }
+}
+
+static void sema_match_pattern(SemaContext *ctx, AstStmtMatch *match_stmt, uint32_t index, Type *value_type) {
+  AstStmtMatchCase *match_case = &match_stmt->cases[index];
+  AstExpr *pattern = match_case->pattern;
+
+  Type *pattern_type = sema_expr_hint(ctx, pattern, value_type);
+  if (pattern_type == type_error) return;
+
+  if (!type_can_widen_to(pattern_type, value_type)) {
+    sema_error(ctx,
+               pattern->loc,
+               "Match case pattern must be '%s', got '%s'",
+               type_display_name(value_type),
+               type_display_name(pattern_type));
+    return;
+  }
+
+  if (!pattern->constant) {
+    sema_error(ctx, pattern->loc, "Match case pattern must be a constant expression");
+    return;
+  }
+
+  sema_coerce(ctx, &match_case->pattern, value_type);
+
+  sema_check_duplicate_case(ctx, match_stmt, index);
+}
+
+static void sema_stmt_match(SemaContext *ctx, AstStmt *stmt) {
+  AstStmtMatch *match_stmt = &stmt->stmt_match;
+
+  Type *value_type = sema_expr(ctx, match_stmt->value);
+
+  if (type_is_untyped(value_type)) {
+    value_type = type_default(value_type);
+    sema_concretize(ctx, match_stmt->value, value_type);
+  }
+
+  if (value_type != type_error && !type_is_integer(value_type) && !type_is_enum(value_type)) {
+    sema_error(ctx,
+               match_stmt->value->loc,
+               "Match value must be an integer or an enum, got '%s'",
+               type_display_name(value_type));
+    value_type = type_error;
+  }
+
+  for (uint32_t i = 0; i < match_stmt->case_count; i++) {
+    sema_match_pattern(ctx, match_stmt, i, value_type);
+    sema_stmt(ctx, match_stmt->cases[i].body);
+  }
+
+  if (match_stmt->default_body) {
+    sema_stmt(ctx, match_stmt->default_body);
+  }
+}
+
 void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
   assert(ctx->current_function && "statements only appear inside functions");
 
@@ -2707,6 +2780,8 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
     return sema_stmt_while(ctx, stmt);
   case AST_STMT_FOR:
     return sema_stmt_for(ctx, stmt);
+  case AST_STMT_MATCH:
+    return sema_stmt_match(ctx, stmt);
 
   case AST_STMT_INVALID:
     return sema_error(ctx, stmt->loc, "Invalid statement");
@@ -3291,6 +3366,17 @@ static bool stmt_is_terminating(const AstStmt *stmt) {
     if (!if_stmt->else_branch) return false;
 
     return stmt_is_terminating(if_stmt->then_branch) && stmt_is_terminating(if_stmt->else_branch);
+  }
+
+  case AST_STMT_MATCH: {
+    const AstStmtMatch *match_stmt = &stmt->stmt_match;
+    if (!match_stmt->default_body) return false;
+
+    for (uint32_t i = 0; i < match_stmt->case_count; i++) {
+      if (!stmt_is_terminating(match_stmt->cases[i].body)) return false;
+    }
+
+    return stmt_is_terminating(match_stmt->default_body);
   }
 
   case AST_STMT_EXPRESSION:

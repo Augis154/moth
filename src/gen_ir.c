@@ -1084,6 +1084,39 @@ static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
   ctx->current_loop = loop_labels.parent;
 }
 
+static void emit_stmt_match(IrGenContext *ctx, AstStmt *stmt) {
+  assert(stmt && "emit_stmt_match: stmt is NULL");
+
+  AstStmtMatch *match_stmt = &stmt->stmt_match;
+
+  IrReg value = emit_expr(ctx, match_stmt->value);
+  IrLabel end_label = new_label(ctx);
+
+  for (uint32_t i = 0; i < match_stmt->case_count; i++) {
+    AstStmtMatchCase *match_case = &match_stmt->cases[i];
+
+    IrLabel case_label = new_label(ctx);
+    IrLabel next_label = new_label(ctx);
+
+    IrReg case_value = emit_expr(ctx, match_case->pattern);
+
+    IrReg condition = emit_ir_value(ctx, IR_OP_CMP_EQ, IR_I32, .arg1 = value, .arg2 = case_value);
+    emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = case_label, .target_false = next_label);
+
+    emit_ir_instr(ctx, IR_OP_LABEL, .target = case_label);
+    emit_stmt(ctx, match_case->body);
+    emit_ir_instr(ctx, IR_OP_JUMP, .target = end_label);
+
+    emit_ir_instr(ctx, IR_OP_LABEL, .target = next_label);
+  }
+
+  if (match_stmt->default_body) {
+    emit_stmt(ctx, match_stmt->default_body);
+  }
+
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
+}
+
 static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
   assert(stmt && "emit_stmt: stmt is NULL");
 
@@ -1108,6 +1141,8 @@ static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
     return emit_stmt_while(ctx, stmt);
   case AST_STMT_FOR:
     return emit_stmt_for(ctx, stmt);
+  case AST_STMT_MATCH:
+    return emit_stmt_match(ctx, stmt);
 
   case AST_STMT_INVALID:
     UNREACHABLE("emit_stmt: AST_STMT_INVALID reached IR generation");
