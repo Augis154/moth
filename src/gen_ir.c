@@ -194,7 +194,7 @@ static IrDataId get_symbol_data_id(IrGenContext *ctx, Symbol *sym) {
   return data_id;
 }
 
-// Low-level emitters
+// Instructions
 
 // Code after a jump or return is dropped until the next label.
 static void append_instr(IrGenContext *ctx, IrInstr instr) {
@@ -230,6 +230,40 @@ static IrReg emit_int_const(IrGenContext *ctx, int64_t value, IrType ir_type) {
   return emit_ir_value(ctx, IR_OP_LOAD_INT, ir_type, .int_lit = value);
 }
 
+// The same bits as a u64, so that a comparison treats a negative value as huge.
+static IrReg emit_as_unsigned(IrGenContext *ctx, IrReg value) {
+  return emit_ir_value(ctx, IR_OP_COPY, IR_U64, .arg1 = value);
+}
+
+// Traps unless the comparison `left op right` holds.
+static void emit_check(IrGenContext *ctx, IrOp op, IrReg left, IrReg right) {
+  IrReg condition = emit_ir_value(ctx, op, IR_I32, .arg1 = left, .arg2 = right);
+
+  IrLabel trap_label = new_label(ctx);
+  IrLabel ok_label = new_label(ctx);
+
+  emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = ok_label, .target_false = trap_label);
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = trap_label);
+  emit_ir_instr(ctx, IR_OP_TRAP);
+  emit_ir_instr(ctx, IR_OP_LABEL, .target = ok_label);
+}
+
+// Memory
+
+// Reserves a stack slot in the entry block and returns its address.
+static IrReg queue_entry_alloc(IrGenContext *ctx, Type *type) {
+  IrReg slot = new_reg(ctx, IR_PTR);
+
+  IrInstr alloc_instr = {
+    .op = IR_OP_ALLOC,
+    .result = slot,
+    .alloc = {.size = type_size(type), .alignment = type_alignment(type)},
+  };
+  da_append(ctx->entry_allocs, alloc_instr);
+
+  return slot;
+}
+
 // An aggregate is not loaded: its value is its address.
 static IrReg emit_load(IrGenContext *ctx, IrReg addr, Type *type) {
   if (type_is_aggregate(type)) {
@@ -246,37 +280,6 @@ static void emit_store(IrGenContext *ctx, IrReg value, IrReg addr, Type *type) {
   }
 
   emit_ir_instr(ctx, IR_OP_STORE, .arg1 = value, .arg2 = addr);
-}
-
-static IrReg emit_const_offset_addr(IrGenContext *ctx, IrReg base, int64_t byte_offset) {
-  assert(base.id != IR_NULL_REG.id && "emit_const_offset_addr: base is NULL");
-  assert(byte_offset >= 0 && "emit_const_offset_addr: byte_offset is negative");
-
-  if (byte_offset == 0) {
-    return base;
-  }
-
-  IrReg offset = emit_int_const(ctx, byte_offset, IR_I64);
-  return emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = offset);
-}
-
-// `index` is a register that holds an i64.
-static IrReg emit_elem_addr(IrGenContext *ctx, IrReg base, IrReg index, int64_t elem_size) {
-  assert(base.id != IR_NULL_REG.id && "emit_elem_addr: base is NULL");
-  assert(index.id != IR_NULL_REG.id && "emit_elem_addr: index is NULL");
-  assert(elem_size > 0 && "emit_elem_addr: elements have no size");
-
-  IrReg offset = index;
-  if (elem_size != 1) {
-    IrReg size = emit_int_const(ctx, elem_size, IR_I64);
-    offset = emit_ir_value(ctx, IR_OP_MUL, IR_I64, .arg1 = index, .arg2 = size);
-  }
-
-  return emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = offset);
-}
-
-static IrReg emit_field_load(IrGenContext *ctx, IrReg object, TypeField field) {
-  return emit_load(ctx, emit_const_offset_addr(ctx, object, field.offset), field.type);
 }
 
 // `count` must be at least 1, so the loop is tested at the bottom.
@@ -322,18 +325,46 @@ static void emit_zero(IrGenContext *ctx, IrReg base, Type *type) {
   emit_fill(ctx, base, zero, unit_type, type_size(type) / type_size(unit_type));
 }
 
-// Reserves a stack slot in the entry block and returns its address.
-static IrReg queue_entry_alloc(IrGenContext *ctx, Type *type) {
-  IrReg slot = new_reg(ctx, IR_PTR);
+// Fields and elements
 
-  IrInstr alloc_instr = {
-    .op = IR_OP_ALLOC,
-    .result = slot,
-    .alloc = {.size = type_size(type), .alignment = type_alignment(type)},
-  };
-  da_append(ctx->entry_allocs, alloc_instr);
+static IrReg emit_const_offset_addr(IrGenContext *ctx, IrReg base, int64_t byte_offset) {
+  assert(base.id != IR_NULL_REG.id && "emit_const_offset_addr: base is NULL");
+  assert(byte_offset >= 0 && "emit_const_offset_addr: byte_offset is negative");
 
-  return slot;
+  if (byte_offset == 0) {
+    return base;
+  }
+
+  IrReg offset = emit_int_const(ctx, byte_offset, IR_I64);
+  return emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = offset);
+}
+
+// `index` is a register that holds an i64.
+static IrReg emit_elem_addr(IrGenContext *ctx, IrReg base, IrReg index, int64_t elem_size) {
+  assert(base.id != IR_NULL_REG.id && "emit_elem_addr: base is NULL");
+  assert(index.id != IR_NULL_REG.id && "emit_elem_addr: index is NULL");
+  assert(elem_size > 0 && "emit_elem_addr: elements have no size");
+
+  IrReg offset = index;
+  if (elem_size != 1) {
+    IrReg size = emit_int_const(ctx, elem_size, IR_I64);
+    offset = emit_ir_value(ctx, IR_OP_MUL, IR_I64, .arg1 = index, .arg2 = size);
+  }
+
+  return emit_ir_value(ctx, IR_OP_ADD, IR_PTR, .arg1 = base, .arg2 = offset);
+}
+
+static IrReg emit_field_load(IrGenContext *ctx, IrReg object, TypeField field) {
+  return emit_load(ctx, emit_const_offset_addr(ctx, object, field.offset), field.type);
+}
+
+// The element count of an array or slice, as an i64.
+static IrReg emit_length(IrGenContext *ctx, IrReg object, Type *type) {
+  assert(object.id != IR_NULL_REG.id && "emit_length: object is NULL");
+  assert((type_is_array(type) || type_is_slice(type)) && "emit_length: type is not an array or slice");
+
+  if (type_is_array(type)) return emit_int_const(ctx, type->array.length, IR_I64);
+  return emit_field_load(ctx, object, SLICE_LEN_FIELD(type));
 }
 
 // Builds a slice in a new stack slot and returns its address.
@@ -580,6 +611,11 @@ static IrReg emit_array_access(IrGenContext *ctx, AstExpr *target_expr, AstExpr 
 
   Type *target_type = target_expr->type;
 
+  if (!type_is_raw_pointer(target_type)) {
+    IrReg target_length = emit_length(ctx, target, target_type);
+    emit_check(ctx, IR_OP_CMP_LT, emit_as_unsigned(ctx, index), target_length);
+  }
+
   if (type_is_slice(target_type)) {
     target = emit_field_load(ctx, target, SLICE_PTR_FIELD(target_type));
   }
@@ -621,8 +657,6 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
   Type *target_type = slice->target->type;
   assert(type_is_indexable(target_type) && "sema allows only indexable types to be sliced");
 
-  bool is_array = type_is_array(target_type);
-
   IrReg target = emit_expr(ctx, slice->target);
   IrReg data = target;
 
@@ -630,19 +664,23 @@ static IrReg emit_expr_slice(IrGenContext *ctx, AstExpr *expr) {
     data = emit_field_load(ctx, target, SLICE_PTR_FIELD(target_type));
   }
 
-  IrReg start = slice->start ? emit_expr(ctx, slice->start) : emit_int_const(ctx, 0, IR_I64);
+  // The length of the slice, or IR_NULL_REG if it's a raw pointer.
+  IrReg target_length = IR_NULL_REG;
+  if (!type_is_raw_pointer(target_type)) {
+    target_length = emit_length(ctx, target, target_type);
+  }
 
-  IrReg end;
-  if (slice->end) {
-    end = emit_expr(ctx, slice->end);
-  } else if (is_array) {
-    end = emit_int_const(ctx, target_type->array.length, IR_I64);
+  IrReg start = slice->start ? emit_expr(ctx, slice->start) : emit_int_const(ctx, 0, IR_I64);
+  IrReg end = slice->end ? emit_expr(ctx, slice->end) : target_length;
+
+  if (type_is_raw_pointer(target_type)) {
+    emit_check(ctx, IR_OP_CMP_LE, start, end);
   } else {
-    end = emit_field_load(ctx, target, SLICE_LEN_FIELD(target_type));
+    emit_check(ctx, IR_OP_CMP_LE, emit_as_unsigned(ctx, start), end);
+    emit_check(ctx, IR_OP_CMP_LE, emit_as_unsigned(ctx, end), target_length);
   }
 
   IrReg base = emit_elem_addr(ctx, data, start, type_size(type_elem(slice_type)));
-
   IrReg len = emit_ir_value(ctx, IR_OP_SUB, IR_I64, .arg1 = end, .arg2 = start);
 
   return emit_slice_value(ctx, slice_type, base, len);

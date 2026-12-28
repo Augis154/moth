@@ -152,6 +152,7 @@ typedef struct {
 
 #define IR_I32 IR_INT(4, true)
 #define IR_I64 IR_INT(8, true)
+#define IR_U64 IR_INT(8, false)
 #define IR_F64 IR_FLOAT(8)
 
 // `count` consecutive values of one type, which can itself be an aggregate. An array is a single field; a slice has

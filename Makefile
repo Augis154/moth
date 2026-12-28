@@ -1,4 +1,4 @@
-CFLAGS = -ggdb -Wall -Wextra -MMD -MP
+CFLAGS = -ggdb -Wall -Wextra -Werror=switch -MMD -MP
 
 CURRENT_DIR := $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
 BUILD_DIR = build
@@ -26,7 +26,7 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 compile: all
-	./mothc test.mh out.ssa
+	./mothc -o out.ssa test.mh
 	qbe out.ssa -o out.s
 	gcc out.s -o out
 
