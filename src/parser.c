@@ -1416,7 +1416,7 @@ static void skip_match_case(Parser *parser) {
   parser->panic_mode = false;
 }
 
-// 'case' ( '_' | expression ) '=>' statement  -- the pattern of '_' is NULL
+// 'case' ( '_' | expression { ',' expression } [ ',' ] ) '=>' statement  -- '_' has no patterns
 static bool parse_match_case(Parser *parser, AstStmtMatchCase *match_case) {
   *match_case = (AstStmtMatchCase){0};
 
@@ -1426,8 +1426,20 @@ static bool parse_match_case(Parser *parser, AstStmtMatchCase *match_case) {
   }
 
   if (!match(parser, TOKEN_UNDERSCORE)) {
-    match_case->pattern = parse_expr(parser);
-    if (!match_case->pattern) return false;
+    AstExpr **patterns = NULL;
+
+    do {
+      AstExpr *pattern = parse_expr(parser);
+
+      if (!pattern) {
+        da_free(patterns);
+        return false;
+      }
+
+      da_append(patterns, pattern);
+    } while (match(parser, TOKEN_COMMA) && !check(parser, TOKEN_FAT_ARROW));
+
+    match_case->patterns = move_to_arena(parser, patterns, sizeof(AstExpr *), &match_case->pattern_count);
   }
 
   if (!consume(parser, TOKEN_FAT_ARROW, "Expected '=>' after match pattern.")) return false;
@@ -1473,7 +1485,7 @@ static AstStmt *parse_stmt_match(Parser *parser) {
       cases_ok = false;
     }
 
-    if (match_case.pattern) {
+    if (match_case.patterns) {
       da_append(cases, match_case);
     } else {
       default_body = match_case.body;

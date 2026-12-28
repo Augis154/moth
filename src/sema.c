@@ -2695,23 +2695,32 @@ static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
   scope_exit(ctx, outer_start);
 }
 
-// Reports case `index` if an earlier one has the same value.
-static void sema_check_duplicate_case(SemaContext *ctx, const AstStmtMatch *match_stmt, uint32_t index) {
-  const AstExpr *pattern = match_stmt->cases[index].pattern;
+// The first case pattern with the same value as `value`, or NULL.
+static const AstExpr *sema_find_pattern(const AstStmtMatch *match_stmt, const AstExpr *value) {
+  for (uint32_t i = 0; i < match_stmt->case_count; i++) {
+    const AstStmtMatchCase *match_case = &match_stmt->cases[i];
 
-  for (uint32_t i = 0; i < index; i++) {
-    const AstExpr *earlier = match_stmt->cases[i].pattern;
-    if (!sema_int_constants_equal(earlier, pattern)) continue;
-
-    sema_error(ctx, pattern->loc, "Duplicate match case. Previous case at line %u", earlier->loc.line);
-    return;
+    for (uint32_t j = 0; j < match_case->pattern_count; j++) {
+      if (sema_int_constants_equal(match_case->patterns[j], value)) {
+        return match_case->patterns[j];
+      }
+    }
   }
+
+  return NULL;
 }
 
-// Types the pattern of case `index`, converts it to `value_type` and checks it is not a duplicate.
-static void sema_match_pattern(SemaContext *ctx, AstStmtMatch *match_stmt, uint32_t index, Type *value_type) {
-  AstStmtMatchCase *match_case = &match_stmt->cases[index];
-  AstExpr *pattern = match_case->pattern;
+// Reports `pattern` if an earlier one has the same value.
+static void sema_check_duplicate_pattern(SemaContext *ctx, const AstStmtMatch *match_stmt, const AstExpr *pattern) {
+  const AstExpr *first = sema_find_pattern(match_stmt, pattern);
+  if (!first || first == pattern) return;
+
+  sema_error(ctx, pattern->loc, "Duplicate match case. Previous case at line %u", first->loc.line);
+}
+
+// Types a case pattern, converts it to `value_type` and checks it is not a duplicate.
+static void sema_match_pattern(SemaContext *ctx, AstStmtMatch *match_stmt, AstExpr **slot, Type *value_type) {
+  AstExpr *pattern = *slot;
 
   Type *pattern_type = sema_expr_hint(ctx, pattern, value_type);
   if (pattern_type == type_error) return;
@@ -2722,6 +2731,8 @@ static void sema_match_pattern(SemaContext *ctx, AstStmtMatch *match_stmt, uint3
                "Match case pattern must be '%s', got '%s'",
                type_display_name(value_type),
                type_display_name(pattern_type));
+
+    pattern->constant = NULL;
     return;
   }
 
@@ -2730,28 +2741,15 @@ static void sema_match_pattern(SemaContext *ctx, AstStmtMatch *match_stmt, uint3
     return;
   }
 
-  sema_coerce(ctx, &match_case->pattern, value_type);
-
-  sema_check_duplicate_case(ctx, match_stmt, index);
+  sema_coerce(ctx, slot, value_type);
+  sema_check_duplicate_pattern(ctx, match_stmt, *slot);
 }
 
 // Whether every variant of the enum has a case.
 static bool sema_match_covers_enum(const AstStmtMatch *match_stmt, const TypeEnum *enumeration) {
   for (uint32_t i = 0; i < enumeration->variant_count; i++) {
     const AstExpr *value = enumeration->variants[i].value;
-    if (!value) return false;
-
-    bool found = false;
-    for (uint32_t j = 0; j < match_stmt->case_count; j++) {
-      AstExpr *pattern = match_stmt->cases[j].pattern;
-
-      if (sema_int_constants_equal(pattern, value)) {
-        found = true;
-        break;
-      }
-    }
-
-    if (!found) return false;
+    if (!value || !sema_find_pattern(match_stmt, value)) return false;
   }
 
   return true;
@@ -2776,8 +2774,13 @@ static void sema_stmt_match(SemaContext *ctx, AstStmt *stmt) {
   }
 
   for (uint32_t i = 0; i < match_stmt->case_count; i++) {
-    sema_match_pattern(ctx, match_stmt, i, value_type);
-    sema_stmt(ctx, match_stmt->cases[i].body);
+    AstStmtMatchCase *match_case = &match_stmt->cases[i];
+
+    for (uint32_t j = 0; j < match_case->pattern_count; j++) {
+      sema_match_pattern(ctx, match_stmt, &match_case->patterns[j], value_type);
+    }
+
+    sema_stmt(ctx, match_case->body);
   }
 
   if (match_stmt->default_body) {

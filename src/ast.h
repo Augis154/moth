@@ -313,7 +313,8 @@ typedef struct {
 } AstStmtFor;
 
 typedef struct {
-  AstExpr *pattern;
+  AstExpr **patterns;
+  uint32_t pattern_count;
   AstStmt *body;
 } AstStmtMatchCase;
 

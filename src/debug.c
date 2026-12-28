@@ -355,7 +355,11 @@ static void print_stmt(AstStmt *stmt, int depth) {
     print_labeled_expr(depth + 1, "Value", stmt->stmt_match.value);
     for (uint32_t i = 0; i < stmt->stmt_match.case_count; i++) {
       const AstStmtMatchCase *match_case = &stmt->stmt_match.cases[i];
-      print_labeled_expr(depth + 1, "Case", match_case->pattern);
+
+      for (uint32_t j = 0; j < match_case->pattern_count; j++) {
+        print_labeled_expr(depth + 1, "Case", match_case->patterns[j]);
+      }
+
       print_stmt(match_case->body, depth + 2);
     }
     if (stmt->stmt_match.default_body) {

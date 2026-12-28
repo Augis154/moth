@@ -57,10 +57,10 @@ fn main(): i64 {
     printf("array[%ld] = %d\n".ptr, i, x.*);
   }
 
-  var color = Color.BLUE;
+  var color = Color.GREEN;
   match color {
     case Color.RED => printf("Color is RED\n".ptr);
-    case Color.GREEN => printf("Color is GREEN\n".ptr);
+    case Color.GREEN, Color.BLUE => printf("Color is GREEN or BLUE\n".ptr);
     case _ => printf("Default color\n".ptr);
   }
 

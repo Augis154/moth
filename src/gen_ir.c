@@ -1134,18 +1134,24 @@ static void emit_stmt_match(IrGenContext *ctx, AstStmt *stmt) {
     AstStmtMatchCase *match_case = &match_stmt->cases[i];
 
     IrLabel case_label = new_label(ctx);
-    IrLabel next_label = new_label(ctx);
+    IrLabel next_case_label = new_label(ctx);
 
-    IrReg case_value = emit_expr(ctx, match_case->pattern);
+    for (uint32_t j = 0; j < match_case->pattern_count; j++) {
+      bool is_last = j + 1 == match_case->pattern_count;
+      IrLabel next_label = is_last ? next_case_label : new_label(ctx);
 
-    IrReg condition = emit_ir_value(ctx, IR_OP_CMP_EQ, IR_I32, .arg1 = value, .arg2 = case_value);
-    emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = case_label, .target_false = next_label);
+      IrReg case_value = emit_expr(ctx, match_case->patterns[j]);
+      IrReg condition = emit_ir_value(ctx, IR_OP_CMP_EQ, IR_I32, .arg1 = value, .arg2 = case_value);
+      emit_ir_instr(ctx, IR_OP_JNZ, .arg1 = condition, .target_true = case_label, .target_false = next_label);
+
+      if (!is_last) emit_ir_instr(ctx, IR_OP_LABEL, .target = next_label);
+    }
 
     emit_ir_instr(ctx, IR_OP_LABEL, .target = case_label);
     emit_stmt(ctx, match_case->body);
     emit_ir_instr(ctx, IR_OP_JUMP, .target = end_label);
 
-    emit_ir_instr(ctx, IR_OP_LABEL, .target = next_label);
+    emit_ir_instr(ctx, IR_OP_LABEL, .target = next_case_label);
   }
 
   if (match_stmt->default_body) {
