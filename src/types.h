@@ -43,6 +43,7 @@ typedef enum {
   TYPE_KIND_ARRAY,
   TYPE_KIND_SLICE,
   TYPE_KIND_STRUCT,
+  TYPE_KIND_ENUM,
   TYPE_KIND_FUNCTION,
 } TypeKind;
 
@@ -69,6 +70,17 @@ typedef struct {
 } TypeStruct;
 
 typedef struct {
+  const char *name;
+  AstExpr *value;
+} TypeEnumVariant;
+
+typedef struct {
+  Type *base_type;
+  TypeEnumVariant *variants;
+  uint32_t variant_count;
+} TypeEnum;
+
+typedef struct {
   Type *return_type;
   Type **param_types;
 
@@ -87,6 +99,7 @@ struct Type_ {
     TypePointer pointer;
     TypeArray array;
     TypeStruct structure; // A struct, or a slice
+    TypeEnum enumeration;
     TypeFunction function;
   };
 };
@@ -120,6 +133,7 @@ bool type_is_any_pointer(Type *type);
 bool type_is_array(Type *type);
 bool type_is_slice(Type *type);
 bool type_is_struct(Type *type);
+bool type_is_enum(Type *type);
 // An array, a slice or a raw pointer to sized elements
 bool type_is_indexable(Type *type);
 // An array or a slice: indexable, with a known length
@@ -176,7 +190,11 @@ Type *type_strip_pointer(Type *type);
 Type *type_default(Type *type);
 
 // Fields of a type
-// False when `type` has no field `name`
-bool type_find_field(Type *type, const char *name, TypeField *field);
+// NULL when `type` has no field `name`, which has to be interned
+const TypeField *type_find_field(Type *type, const char *name);
+
+// Variants of an enum
+// NULL when `type` has no variant `name`, which has to be interned
+const TypeEnumVariant *type_find_variant(const Type *type, const char *name);
 
 #endif // TYPES_H

@@ -378,6 +378,15 @@ void debug_print_ast_decl(AstDecl *decl) {
     }
     return;
 
+  case AST_DECL_ENUM:
+    printf("Enum Declaration: %s\n", decl->decl_enum.name);
+    for (uint32_t i = 0; i < decl->decl_enum.variant_count; i++) {
+      AstEnumVariant *variant = &decl->decl_enum.variants[i];
+      print_indent(1);
+      print_typed_name("Variant", variant->name, decl->decl_enum.type, variant->value);
+    }
+    return;
+
   case AST_DECL_GLOBAL_VAR: {
     const AstDeclGlobalVar *var_decl = &decl->decl_global_var;
     const char *label = var_decl->is_const ? "Global Constant Declaration" : "Global Variable Declaration";

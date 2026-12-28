@@ -47,6 +47,13 @@ typedef struct {
   bool is_const;
 } Variable;
 
+typedef struct {
+  SourceLoc loc;
+  const char *name;
+  AstType *type;
+  AstExpr *value;
+} NamedElement;
+
 static const ParseRule rules[TOKEN_COUNT];
 
 static const ParseRule *get_rule(TokenKind kind) {
@@ -148,6 +155,7 @@ static bool starts_statement(TokenKind kind) {
   case TOKEN_CONST:
   case TOKEN_FN:
   case TOKEN_STRUCT:
+  case TOKEN_ENUM:
   case TOKEN_EXTERN:
   case TOKEN_IF:
   case TOKEN_WHILE:
@@ -174,7 +182,7 @@ static void synchronize(Parser *parser) {
   }
 }
 
-// Skips to the next top-level declaration ('fn', 'struct' or 'extern') and leaves panic mode.
+// Skips to the next top-level declaration ('fn', 'struct', 'enum' or 'extern') and leaves panic mode.
 static void synchronize_top_level(Parser *parser) {
   parser->panic_mode = false;
 
@@ -183,6 +191,7 @@ static void synchronize_top_level(Parser *parser) {
     case TOKEN_EOF:
     case TOKEN_FN:
     case TOKEN_STRUCT:
+    case TOKEN_ENUM:
     case TOKEN_EXTERN:
       return;
 
@@ -1404,6 +1413,7 @@ AstStmt *parse_stmt(Parser *parser) {
   // A misplaced declaration is parsed where it stands, so that one error covers all of it
   case TOKEN_FN:
   case TOKEN_STRUCT:
+  case TOKEN_ENUM:
   case TOKEN_EXTERN:
     error_at(parser, parser->current, "Declarations are only allowed at the top level.");
     parse_decl(parser);
@@ -1437,30 +1447,40 @@ AstStmt *parse_stmt(Parser *parser) {
 
 // Declaration parsing functions
 
-// IDENT ':' type [ '=' expression ]  -- a parameter or a struct field; `what` names it in errors.
-static bool parse_typed_name(Parser *parser, const char *what, const char **name, AstType **ast_type,
-                             AstExpr **default_value) {
+// IDENT [ ':' type ] [ '=' expression ]  -- a field, parameter or variant; `what` names it in errors.
+static bool parse_named_element(Parser *parser, const char *what, bool requires_type, NamedElement *element) {
+  SourceLoc loc = parser->current.loc;
+
   if (!match(parser, TOKEN_IDENT)) {
     error_at(parser, parser->current, "Expected %s name.", what);
     return false;
   }
 
-  *name = parse_identifier_name(parser);
+  const char *name = parse_identifier_name(parser);
 
-  if (!match(parser, TOKEN_COLON)) {
-    error_at(parser, parser->previous, "Expected ':' after %s name.", what);
-    return false;
+  AstType *ast_type = NULL;
+  if (requires_type) {
+    if (!match(parser, TOKEN_COLON)) {
+      error_at(parser, parser->previous, "Expected ':' after %s name.", what);
+      return false;
+    }
+
+    ast_type = parse_type(parser);
+    if (!ast_type) return false;
   }
 
-  *ast_type = parse_type(parser);
-  if (!*ast_type) return false;
-
-  *default_value = NULL;
-
+  AstExpr *value = NULL;
   if (match(parser, TOKEN_ASSIGN)) {
-    *default_value = parse_expr(parser);
-    if (!*default_value) return false;
+    value = parse_expr(parser);
+    if (!value) return false;
   }
+
+  *element = (NamedElement){
+    .loc = loc,
+    .name = name,
+    .type = ast_type,
+    .value = value,
+  };
 
   return true;
 }
@@ -1480,19 +1500,15 @@ static AstDecl *parse_decl_struct(Parser *parser) {
   bool fields_ok = true;
 
   while (!check(parser, TOKEN_RBRACE) && !check(parser, TOKEN_EOF)) {
-    SourceLoc field_loc = parser->current.loc;
-
-    const char *field_name;
-    AstType *field_ast_type;
-    AstExpr *field_default_value;
-    bool field_ok = parse_typed_name(parser, "field", &field_name, &field_ast_type, &field_default_value);
+    NamedElement field_element;
+    bool field_ok = parse_named_element(parser, "field", true, &field_element);
 
     if (list_element_ok(parser, field_ok)) {
       AstStructField field = {
-        .name = field_name,
-        .type = field_ast_type,
-        .loc = field_loc,
-        .default_value = field_default_value,
+        .name = field_element.name,
+        .type = field_element.type,
+        .loc = field_element.loc,
+        .default_value = field_element.value,
       };
       da_append(fields, field);
     } else {
@@ -1507,13 +1523,53 @@ static AstDecl *parse_decl_struct(Parser *parser) {
     return NULL;
   }
 
-  uint32_t field_count;
-  AstStructField *field_array = move_to_arena(parser, fields, sizeof(AstStructField), &field_count);
-
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_STRUCT, start_loc);
   decl->decl_struct.name = struct_name;
-  decl->decl_struct.fields = field_array;
-  decl->decl_struct.field_count = field_count;
+  decl->decl_struct.fields = move_to_arena(parser, fields, sizeof(AstStructField), &decl->decl_struct.field_count);
+
+  return decl;
+}
+
+// 'enum' IDENT '{' [ variant { ',' variant } [ ',' ] ] '}'  where variant := IDENT [ '=' expression ]
+static AstDecl *parse_decl_enum(Parser *parser) {
+  SourceLoc start_loc = parser->current.loc;
+
+  expect(parser, TOKEN_ENUM);
+
+  const char *enum_name = consume_identifier(parser, "Expected enum name after 'enum'.");
+  if (!enum_name) return NULL;
+
+  if (!consume(parser, TOKEN_LBRACE, "Expected '{' after enum name.")) return NULL;
+
+  AstEnumVariant *variants = NULL;
+  bool variants_ok = true;
+
+  while (!check(parser, TOKEN_RBRACE) && !check(parser, TOKEN_EOF)) {
+    NamedElement variant_element;
+    bool variant_ok = parse_named_element(parser, "variant", false, &variant_element);
+
+    if (list_element_ok(parser, variant_ok)) {
+      AstEnumVariant variant = {
+        .name = variant_element.name,
+        .value = variant_element.value,
+        .loc = variant_element.loc,
+      };
+      da_append(variants, variant);
+    } else {
+      variants_ok = false;
+    }
+
+    if (!match(parser, TOKEN_COMMA)) break;
+  }
+
+  if (!list_close(parser, TOKEN_RBRACE, variants_ok, "Expected '}' after enum declaration.")) {
+    da_free(variants);
+    return NULL;
+  }
+
+  AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_ENUM, start_loc);
+  decl->decl_enum.name = enum_name;
+  decl->decl_enum.variants = move_to_arena(parser, variants, sizeof(AstEnumVariant), &decl->decl_enum.variant_count);
 
   return decl;
 }
@@ -1541,8 +1597,6 @@ static bool parse_params(Parser *parser, AstDeclFunction *func_decl) {
   bool params_ok = true;
 
   while (!check(parser, TOKEN_RPAREN) && !check(parser, TOKEN_EOF)) {
-    SourceLoc param_loc = parser->current.loc;
-
     if (match(parser, TOKEN_ELLIPSIS)) {
       if (!func_decl->is_extern) {
         error_at(parser, parser->previous, "Only extern functions can be variadic.");
@@ -1556,17 +1610,15 @@ static bool parse_params(Parser *parser, AstDeclFunction *func_decl) {
       break;
     }
 
-    const char *param_name;
-    AstType *param_ast_type;
-    AstExpr *param_default_value;
-    bool param_ok = parse_typed_name(parser, "parameter", &param_name, &param_ast_type, &param_default_value);
+    NamedElement param_element;
+    bool param_ok = parse_named_element(parser, "parameter", true, &param_element);
 
     if (list_element_ok(parser, param_ok)) {
       AstParam param = {
-        .name = param_name,
-        .type = param_ast_type,
-        .loc = param_loc,
-        .default_value = param_default_value,
+        .name = param_element.name,
+        .type = param_element.type,
+        .loc = param_element.loc,
+        .default_value = param_element.value,
       };
       da_append(params, param);
     } else {
@@ -1664,11 +1716,14 @@ static AstDecl *parse_decl_extern(Parser *parser) {
   return NULL;
 }
 
-// declaration := struct | [ 'extern' ] ( function | variable )  -- the caller resynchronizes after an error.
+// declaration := struct | enum | [ 'extern' ] ( function | variable )  -- the caller resynchronizes after an error.
 AstDecl *parse_decl(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_STRUCT:
     return parse_decl_struct(parser);
+
+  case TOKEN_ENUM:
+    return parse_decl_enum(parser);
 
   case TOKEN_VAR:
   case TOKEN_CONST:

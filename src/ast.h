@@ -333,6 +333,7 @@ struct AstStmt_ {
 typedef enum {
   AST_DECL_INVALID,
   AST_DECL_STRUCT,
+  AST_DECL_ENUM,
   AST_DECL_GLOBAL_VAR,
   AST_DECL_FUNCTION,
 } AstDeclKind;
@@ -350,6 +351,20 @@ typedef struct {
   AstStructField *fields;
   uint32_t field_count;
 } AstDeclStruct;
+
+typedef struct {
+  SourceLoc loc;
+  const char *name;
+  AstExpr *value;
+} AstEnumVariant;
+
+typedef struct {
+  const char *name;
+  AstType *type;
+
+  AstEnumVariant *variants;
+  uint32_t variant_count;
+} AstDeclEnum;
 
 typedef struct {
   const char *name;
@@ -391,6 +406,7 @@ struct AstDecl_ {
 
   union {
     AstDeclStruct decl_struct;
+    AstDeclEnum decl_enum;
     AstDeclGlobalVar decl_global_var;
     AstDeclFunction decl_function;
   };

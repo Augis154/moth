@@ -129,6 +129,9 @@ static IrType get_ir_type(IrGenContext *ctx, Type *type) {
   case TYPE_KIND_STRUCT:
     return IR_AGG(get_type_agg_id(ctx, type));
 
+  case TYPE_KIND_ENUM:
+    return IR_INT(type->size, true);
+
   case TYPE_KIND_ERROR:
   case TYPE_KIND_VOID:
   case TYPE_KIND_UNDEF:
@@ -1278,6 +1281,7 @@ static void emit_decl(IrGenContext *ctx, AstDecl *decl) {
 
   switch (decl->kind) {
   case AST_DECL_STRUCT:
+  case AST_DECL_ENUM:
     return;
 
   case AST_DECL_GLOBAL_VAR:

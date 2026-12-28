@@ -27,10 +27,16 @@ fn Array.push(self: *Array, value: i32) {
   self.size += 1;
 }
 
+enum Color {
+  RED,
+  GREEN,
+  BLUE,
+}
+
 fn main(): i64 {
   const arr: Array = .{ };
 
-  arr.push(1);
+  arr.push(Color.RED as i32);
   arr.push(2);
   arr.push(3);
 
@@ -38,9 +44,9 @@ fn main(): i64 {
     printf("arr[%d] = %d\n".ptr, i, arr.xs[i]);
   }
 
-  var array = [1, 2, 3, 4, 5];
-  for x, i in array {
-    printf("array[%ld] = %d\n".ptr, i, x);
+  var array: [5]i8 = [1, 2, 3, 4, 5];
+  for &x, i in array {
+    printf("array[%ld] = %d\n".ptr, i, x.*);
   }
 
   return 0;

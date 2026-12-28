@@ -82,6 +82,7 @@
   X(TOKEN_CONST, "const")       \
   X(TOKEN_FN, "fn")             \
   X(TOKEN_STRUCT, "struct")     \
+  X(TOKEN_ENUM, "enum")         \
   X(TOKEN_EXTERN, "extern")     \
                                 \
   X(TOKEN_IF, "if")             \

@@ -612,7 +612,7 @@ static bool sema_fold_expr_cast(const AstExpr *expr, AstExprLiteral *literal) {
   }
 
   // Float to integer is left to run time
-  if (!type_is_integer(expr->type) || type_is_float(operand_expr->type)) return false;
+  if (!(type_is_integer(expr->type) || type_is_enum(expr->type)) || type_is_float(operand_expr->type)) return false;
 
   FoldInt value;
   return sema_scalar_literal(operand_expr, &value) && sema_make_int_literal(value, literal);
@@ -642,8 +642,9 @@ static void sema_fold_constant(SemaContext *ctx, AstExpr *expr) {
 
   if (!folded) return;
 
+  Type *value_type = type_is_enum(expr->type) ? expr->type->enumeration.base_type : expr->type;
   if (literal.kind == AST_LITERAL_INT && !type_is_untyped(expr->type) &&
-      !type_int_fits(expr->type, literal.int_value.negative, literal.int_value.magnitude)) {
+      !type_int_fits(value_type, literal.int_value.negative, literal.int_value.magnitude)) {
     return;
   }
 
@@ -1176,30 +1177,30 @@ static void sema_struct_literal_field(SemaContext *ctx, AstExprStructLiteral *st
 
   const char *field_name = field->name ? field->name : struct_type->structure.fields[index].name;
 
-  TypeField type_field;
-  if (!type_find_field(struct_type, field_name, &type_field)) {
+  const TypeField *type_field = type_find_field(struct_type, field_name);
+  if (!type_field) {
     sema_error(ctx, field->loc, "Struct '%s' has no field '%s'", type_display_name(struct_type), field_name);
     return;
   }
 
   if (field->name && sema_is_duplicate_literal_field(ctx, struct_literal, struct_type, index)) return;
 
-  Type *value_type = sema_expr_hint(ctx, field->value, type_field.type);
+  Type *value_type = sema_expr_hint(ctx, field->value, type_field->type);
   if (value_type == type_error) return;
 
-  if (!type_can_widen_to(value_type, type_field.type)) {
+  if (!type_can_widen_to(value_type, type_field->type)) {
     sema_error(ctx,
                field->loc,
                "Field '%s' of struct '%s' expects type '%s', but got '%s'",
                field_name,
                type_display_name(struct_type),
-               type_display_name(type_field.type),
+               type_display_name(type_field->type),
                type_display_name(value_type));
     return;
   }
 
-  sema_coerce(ctx, &field->value, type_field.type);
-  field->offset = type_field.offset;
+  sema_coerce(ctx, &field->value, type_field->type);
+  field->offset = type_field->offset;
 }
 
 // Types `Name.{ field: value }` or `Name.{ value }`; an omitted field takes its default, or zero.
@@ -1464,6 +1465,24 @@ static Symbol *sema_find_method(SemaContext *ctx, SourceLoc loc, Type *owner_typ
   return method_sym;
 }
 
+// `Enum.VARIANT`, which is the constant value of the variant.
+static Type *sema_enum_variant(SemaContext *ctx, AstExpr *expr, const Symbol *type_sym) {
+  if (!sema_resolve_decl(ctx, type_sym->decl)) return type_error;
+
+  const char *name = expr->expr_member.member;
+  const TypeEnumVariant *variant = type_find_variant(type_sym->type, name);
+
+  if (!variant) {
+    sema_error(ctx, expr->loc, "Enum '%s' has no variant named '%s'", type_display_name(type_sym->type), name);
+    return type_error;
+  }
+
+  if (!variant->value) return type_error;
+
+  sema_set_constant(ctx, expr, *variant->value->constant);
+  return type_sym->type;
+}
+
 // The length of an array is a constant, unless its object has side effects to keep.
 static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   AstExprMember *member = &expr->expr_member;
@@ -1471,6 +1490,8 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   // `Type.method` is only valid as the callee of a call
   Symbol *type_sym = sema_named_type_sym(ctx, member->object);
   if (type_sym) {
+    if (type_is_enum(type_sym->type)) return sema_enum_variant(ctx, expr, type_sym);
+
     Symbol *method_sym = sema_find_method(ctx, expr->loc, type_sym->type, member->member);
 
     if (method_sym) {
@@ -1496,17 +1517,15 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
     return type_i64;
   }
 
-  TypeField field = {0};
-  bool found = type_find_field(object_type, member->member, &field);
-
-  if (!found) {
+  const TypeField *field = type_find_field(object_type, member->member);
+  if (!field) {
     sema_error(ctx, expr->loc, "Type '%s' has no field named '%s'", type_display_name(object_type), member->member);
     return type_error;
   }
 
-  member->offset = field.offset;
+  member->offset = field->offset;
 
-  return field.type;
+  return field->type;
 }
 
 // Analyses the arguments of an unresolved call, so that errors inside them are still reported.
@@ -1545,6 +1564,7 @@ static Type *variadic_promoted_type(Type *type) {
   case TYPE_KIND_NULL:
   case TYPE_KIND_ARRAY:
   case TYPE_KIND_SLICE:
+  case TYPE_KIND_ENUM:
   case TYPE_KIND_ERROR:
   case TYPE_KIND_VOID:
   case TYPE_KIND_UNDEF:
@@ -2122,11 +2142,8 @@ static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
     return to_type;
   }
 
-  if (from_is_ptr && (to_is_ptr || type_can_hold_address(to_type))) {
-    return to_type;
-  }
-
-  if (to_is_ptr && type_can_hold_address(from_type)) {
+  if ((from_is_ptr && (to_is_ptr || type_can_hold_address(to_type))) ||
+      (to_is_ptr && type_can_hold_address(from_type))) {
     return to_type;
   }
 
@@ -2135,6 +2152,18 @@ static Type *sema_expr_cast(SemaContext *ctx, AstExpr *expr) {
   }
 
   if (type_equals(from_type, to_type) && from_type != type_void) {
+    return to_type;
+  }
+
+  bool from_is_enum = type_is_enum(from_type);
+  bool to_is_enum = type_is_enum(to_type);
+
+  if (to_is_enum && type_is_integer(from_type)) {
+    sema_concretize(ctx, operand, to_type->enumeration.base_type);
+    return to_type;
+  }
+
+  if (from_is_enum && type_is_integer(to_type)) {
     return to_type;
   }
 
@@ -2401,7 +2430,7 @@ static void sema_set_constant_value(Symbol *var_sym, const AstExpr *init) {
   if (!var_sym->is_const || init->type == type_undef) return;
 
   Type *type = var_sym->type;
-  if (type_is_untyped(type) || type_is_numeric(type) || type_is_bool(type)) {
+  if (type_is_untyped(type) || type_is_numeric(type) || type_is_bool(type) || type_is_enum(type)) {
     var_sym->constant = init->constant;
   }
 }
@@ -2722,6 +2751,21 @@ static void sema_declare_struct(SemaContext *ctx, AstDecl *decl) {
 }
 
 // The global has the error type until it is resolved.
+static void sema_declare_enum(SemaContext *ctx, AstDecl *decl) {
+  AstDeclEnum *enum_decl = &decl->decl_enum;
+
+  Type *enum_type = arena_alloc(&ctx->comp_unit->arena, sizeof(Type));
+  *enum_type = (Type){
+    .kind = TYPE_KIND_ENUM,
+    .name = enum_decl->name,
+    .size = type_size(type_i32),
+    .alignment = type_alignment(type_i32),
+    .enumeration = {.base_type = type_i32},
+  };
+
+  sema_declare(ctx, decl, enum_decl->name, SYMBOL_TYPE, enum_type);
+}
+
 static void sema_declare_global_var(SemaContext *ctx, AstDecl *decl) {
   AstDeclGlobalVar *var_decl = &decl->decl_global_var;
 
@@ -2769,6 +2813,10 @@ static void sema_declare_decl(SemaContext *ctx, AstDecl *decl) {
   switch (decl->kind) {
   case AST_DECL_STRUCT:
     sema_declare_struct(ctx, decl);
+    break;
+
+  case AST_DECL_ENUM:
+    sema_declare_enum(ctx, decl);
     break;
 
   case AST_DECL_GLOBAL_VAR:
@@ -2855,11 +2903,101 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
 
   sym->type->size = total_size;
   sym->type->alignment = max_align;
-  sym->type->structure = (TypeStruct){
-    .fields = fields,
-    .field_count = field_count,
-    .decl = decl,
-  };
+  sym->type->structure.fields = fields;
+  sym->type->structure.field_count = field_count;
+}
+
+// Reports variant `index` of an enum if an earlier one has the same name.
+static bool sema_is_duplicate_variant(SemaContext *ctx, const AstDeclEnum *enum_decl, uint32_t index) {
+  const AstEnumVariant *variant = &enum_decl->variants[index];
+
+  for (uint32_t i = 0; i < index; i++) {
+    if (enum_decl->variants[i].name != variant->name) continue;
+
+    sema_error(ctx,
+               variant->loc,
+               "Duplicate variant '%s' of enum '%s'. Previous declaration at line %u",
+               variant->name,
+               enum_decl->name,
+               enum_decl->variants[i].loc.line);
+    return true;
+  }
+
+  return false;
+}
+
+// Types an explicit variant value, or makes one from `next_value`; NULL after an error.
+static AstExpr *sema_enum_variant_value(SemaContext *ctx, AstEnumVariant *variant, Type *base_type,
+                                        int64_t next_value) {
+  if (!variant->value) {
+    AstExprLiteral literal;
+    sema_make_int_literal(next_value, &literal);
+
+    if (!type_int_fits(base_type, literal.int_value.negative, literal.int_value.magnitude)) {
+      sema_error(ctx,
+                 variant->loc,
+                 "Enum variant '%s' has value %ld, which does not fit in type '%s'",
+                 variant->name,
+                 next_value,
+                 type_display_name(base_type));
+    }
+
+    variant->value = ast_expr_new(&ctx->comp_unit->arena, AST_EXPR_LITERAL, variant->loc);
+    sema_set_constant(ctx, variant->value, literal);
+    return variant->value;
+  }
+
+  Type *value_type = sema_expr(ctx, variant->value);
+  if (value_type == type_error) return NULL;
+
+  if (!type_can_widen_to(value_type, base_type)) {
+    sema_error(ctx,
+               variant->loc,
+               "Enum variant '%s' has type '%s', which cannot be converted to '%s'",
+               variant->name,
+               type_display_name(value_type),
+               type_display_name(base_type));
+    return NULL;
+  }
+
+  sema_coerce(ctx, &variant->value, base_type);
+
+  if (!variant->value->constant) {
+    sema_error(ctx, variant->loc, "Enum variant '%s' must be a constant", variant->name);
+    return NULL;
+  }
+
+  return variant->value;
+}
+
+static void sema_resolve_enum(SemaContext *ctx, AstDecl *decl) {
+  AstDeclEnum *enum_decl = &decl->decl_enum;
+  TypeEnum *enumeration = &decl->symbol->type->enumeration;
+  uint32_t variant_count = enum_decl->variant_count;
+
+  if (variant_count == 0) {
+    sema_error(ctx, decl->loc, "Enum '%s' has no variants", enum_decl->name);
+    return;
+  }
+
+  TypeEnumVariant *variants = arena_alloc(&ctx->comp_unit->arena, sizeof(TypeEnumVariant) * variant_count);
+  int64_t next_value = 0;
+
+  for (uint32_t i = 0; i < variant_count; i++) {
+    AstEnumVariant *variant = &enum_decl->variants[i];
+    variants[i] = (TypeEnumVariant){.name = variant->name};
+
+    AstExpr *value = sema_enum_variant_value(ctx, variant, enumeration->base_type, next_value);
+    if (!value || sema_is_duplicate_variant(ctx, enum_decl, i)) continue;
+
+    int64_t number;
+    if (sema_int_literal(value, &number)) next_value = number + 1;
+
+    variants[i].value = value;
+  }
+
+  enumeration->variants = variants;
+  enumeration->variant_count = variant_count;
 }
 
 // Reports the first part of an initializer that is not a constant or an implicit cast of one.
@@ -3037,6 +3175,10 @@ static bool sema_resolve_decl(SemaContext *ctx, AstDecl *decl) {
     sema_resolve_struct(ctx, decl);
     break;
 
+  case AST_DECL_ENUM:
+    sema_resolve_enum(ctx, decl);
+    break;
+
   case AST_DECL_GLOBAL_VAR:
     sema_resolve_global_var(ctx, decl);
     break;
@@ -3120,7 +3262,8 @@ static void sema_defaults_decl(SemaContext *ctx, AstDecl *decl) {
     sema_defaults_function(ctx, decl);
     break;
 
-  // Typed during resolve, where other declarations need the value of a constant
+  // Enums have no defaults, and globals are typed during resolve, where others need the value of a constant
+  case AST_DECL_ENUM:
   case AST_DECL_GLOBAL_VAR:
   case AST_DECL_INVALID:
     break;
@@ -3415,16 +3558,20 @@ void sema_free(SemaContext *ctx) {
   st_free(&ctx->symbol_table);
 }
 
+static bool sema_is_type_decl(const AstDecl *decl) {
+  return decl->kind == AST_DECL_STRUCT || decl->kind == AST_DECL_ENUM;
+}
+
 void sema_program(SemaContext *ctx, AstProgram *program) {
-  // Declare every name, structs first so that the owner type of a method exists
+  // Declare every name, structs and enums first so that the owner type of a method exists
   for (uint32_t i = 0; i < program->decl_count; i++) {
-    if (program->decls[i]->kind == AST_DECL_STRUCT) {
+    if (sema_is_type_decl(program->decls[i])) {
       sema_declare_decl(ctx, program->decls[i]);
     }
   }
 
   for (uint32_t i = 0; i < program->decl_count; i++) {
-    if (program->decls[i]->kind != AST_DECL_STRUCT) {
+    if (!sema_is_type_decl(program->decls[i])) {
       sema_declare_decl(ctx, program->decls[i]);
     }
   }

@@ -91,6 +91,11 @@ bool type_is_struct(Type *type) {
   return type->kind == TYPE_KIND_STRUCT;
 }
 
+bool type_is_enum(Type *type) {
+  if (!type) return false;
+  return type->kind == TYPE_KIND_ENUM;
+}
+
 bool type_is_indexable(Type *type) {
   if (type_is_raw_pointer(type)) return type_has_storage(type->pointer.base_type);
   return type_is_array(type) || type_is_slice(type);
@@ -176,7 +181,8 @@ const char *type_display_name(Type *type) {
 // Which operators a type supports
 
 bool type_is_comparable(Type *type) {
-  return type_is_numeric(type) || type_is_bool(type) || type_is_any_pointer(type) || type == type_null;
+  return type_is_numeric(type) || type_is_bool(type) || type_is_any_pointer(type) || type_is_enum(type) ||
+         type == type_null;
 }
 
 bool type_is_orderable(Type *type) {
@@ -366,17 +372,22 @@ Type *type_default(Type *type) {
 
 // Fields of a type
 
-bool type_find_field(Type *type, const char *name, TypeField *field) {
-  if (!type_has_fields(type)) {
-    return false;
-  }
+const TypeField *type_find_field(Type *type, const char *name) {
+  if (!type_has_fields(type)) return NULL;
 
   for (uint32_t i = 0; i < type->structure.field_count; i++) {
-    if (type->structure.fields[i].name != name) continue;
-
-    *field = type->structure.fields[i];
-    return true;
+    if (type->structure.fields[i].name == name) return &type->structure.fields[i];
   }
 
-  return false;
+  return NULL;
+}
+
+// Variants of an enum
+
+const TypeEnumVariant *type_find_variant(const Type *type, const char *name) {
+  for (uint32_t i = 0; i < type->enumeration.variant_count; i++) {
+    if (type->enumeration.variants[i].name == name) return &type->enumeration.variants[i];
+  }
+
+  return NULL;
 }
