@@ -188,17 +188,11 @@ static Token unterminated_token(Lexer *lex, TokenKind kind) {
   return error_token(lex, message);
 }
 
-// A backslash skips the next character, so an escaped quote does not end the literal.
+// A literal ends on its own line. A backslash skips the next character, so an escaped quote does not end it.
 static Token quoted(Lexer *lex, char end, TokenKind kind) {
-  while (true) {
-    char c = peek(lex);
-
-    if (c == '\0') return unterminated_token(lex, kind);
-    if (c == end) break;
-
-    if (c == '\\') advance(lex);
-    if (peek(lex) == '\0') return unterminated_token(lex, kind);
-
+  while (peek(lex) != end) {
+    if (peek(lex) == '\\') advance(lex);
+    if (peek(lex) == '\0' || peek(lex) == '\n') return unterminated_token(lex, kind);
     advance(lex);
   }
   advance(lex);
