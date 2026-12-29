@@ -41,15 +41,14 @@ typedef struct {
 } ParseRule;
 
 typedef struct {
-  const char *name;
+  AstName name;
   AstType *type;
   AstExpr *init;
   bool is_const;
 } Variable;
 
 typedef struct {
-  SourceLoc loc;
-  const char *name;
+  AstName name;
   AstType *type;
   AstExpr *value;
 } NamedElement;
@@ -129,16 +128,18 @@ static void expect(Parser *parser, TokenKind kind) {
   advance(parser);
 }
 
-static const char *parse_identifier_name(Parser *parser) {
+// The name of the identifier just consumed.
+static AstName parse_name(Parser *parser) {
   Token token = parser->previous;
-  assert(token.kind == TOKEN_IDENT && "parse_identifier_name: the caller did not consume an identifier");
+  assert(token.kind == TOKEN_IDENT && "parse_name: the caller did not consume an identifier");
 
-  return st_intern_len(&parser->comp_unit->intern_table, token.lexeme, token.lexeme_len);
+  const char *text = st_intern_len(&parser->comp_unit->intern_table, token.lexeme, token.lexeme_len);
+  return (AstName){.text = text, .loc = token.loc};
 }
 
-// Returns the name of the next identifier, or NULL after reporting `message`.
-static const char *consume_identifier(Parser *parser, const char *message) {
-  return consume(parser, TOKEN_IDENT, message) ? parse_identifier_name(parser) : NULL;
+// Returns the next identifier; after reporting `message`, one with no text.
+static AstName consume_identifier(Parser *parser, const char *message) {
+  return consume(parser, TOKEN_IDENT, message) ? parse_name(parser) : (AstName){0};
 }
 
 // Error recovery
@@ -750,7 +751,7 @@ static AstExpr *parse_expr_literal_keyword(Parser *parser) {
 // IDENT
 static AstExpr *parse_expr_identifier(Parser *parser) {
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_IDENTIFIER, parser->previous.loc);
-  expr->expr_identifier.name = parse_identifier_name(parser);
+  expr->expr_identifier.name = parse_name(parser).text;
 
   return expr;
 }
@@ -842,12 +843,11 @@ static AstExpr *parse_expr_array_literal(Parser *parser) {
 
 // [ IDENT ':' ] expression  -- without a name it sets the field at its position.
 static bool parse_struct_literal_field(Parser *parser, AstExprStructLiteralField *field) {
-  SourceLoc field_loc = parser->current.loc;
-  const char *field_name = NULL;
+  AstName name = {.loc = parser->current.loc};
 
   if (check(parser, TOKEN_IDENT) && check_next(parser, TOKEN_COLON)) {
     advance(parser);
-    field_name = parse_identifier_name(parser);
+    name = parse_name(parser);
     expect(parser, TOKEN_COLON);
   }
 
@@ -855,9 +855,8 @@ static bool parse_struct_literal_field(Parser *parser, AstExprStructLiteralField
   if (!value) return false;
 
   *field = (AstExprStructLiteralField){
-    .name = field_name,
+    .name = name,
     .value = value,
-    .loc = field_loc,
   };
 
   return true;
@@ -989,8 +988,8 @@ static AstExpr *parse_expr_subscript(Parser *parser, AstExpr *left) {
 static AstExpr *parse_expr_member(Parser *parser, AstExpr *left) {
   if (!left) return NULL;
 
-  const char *member = consume_identifier(parser, "Expected member name after '.'.");
-  if (!member) return NULL;
+  AstName member = consume_identifier(parser, "Expected member name after '.'.");
+  if (!member.text) return NULL;
 
   AstExpr *expr = ast_expr_new(&parser->comp_unit->arena, AST_EXPR_MEMBER, left->loc);
   expr->expr_member.object = left;
@@ -1143,8 +1142,8 @@ static bool parse_variable(Parser *parser, bool is_extern, Variable *var) {
   if (!is_const) expect(parser, TOKEN_VAR);
 
   Token name_token = parser->current;
-  const char *name = consume_identifier(parser, is_const ? "Expected constant name." : "Expected variable name.");
-  if (!name) return false;
+  AstName name = consume_identifier(parser, is_const ? "Expected constant name." : "Expected variable name.");
+  if (!name.text) return false;
 
   AstType *ast_type = NULL;
   if (match(parser, TOKEN_COLON)) {
@@ -1160,12 +1159,12 @@ static bool parse_variable(Parser *parser, bool is_extern, Variable *var) {
 
   if (!ast_type && !init) {
     const char *what = is_const ? "Constant" : "Variable";
-    error_at(parser, name_token, "%s '%s' must have either a type annotation or an initializer.", what, name);
+    error_at(parser, name_token, "%s '%s' must have either a type annotation or an initializer.", what, name.text);
     return false;
   }
 
   if (is_const && !init && !is_extern) {
-    error_at(parser, name_token, "Constant '%s' must have an initializer.", name);
+    error_at(parser, name_token, "Constant '%s' must have an initializer.", name.text);
     return false;
   }
 
@@ -1343,15 +1342,15 @@ static AstStmt *parse_stmt_for(Parser *parser) {
   Token amp_token = parser->current;
   bool by_ref = match(parser, TOKEN_AMP);
 
-  const char *var_name = consume_identifier(parser, "Expected loop variable name after 'for'.");
-  if (!var_name) return NULL;
+  AstName var = consume_identifier(parser, "Expected loop variable name after 'for'.");
+  if (!var.text) return NULL;
 
-  const char *index_name = NULL;
+  AstName index = {0};
   Token index_token = {0};
   if (match(parser, TOKEN_COMMA)) {
     index_token = parser->current;
-    index_name = consume_identifier(parser, "Expected index name after ','.");
-    if (!index_name) return NULL;
+    index = consume_identifier(parser, "Expected index name after ','.");
+    if (!index.text) return NULL;
   }
 
   if (!consume(parser, TOKEN_IN, "Expected 'in' after the loop variable.")) return NULL;
@@ -1374,7 +1373,7 @@ static AstStmt *parse_stmt_for(Parser *parser) {
       return NULL;
     }
 
-    if (index_name) {
+    if (index.text) {
       error_at(parser, index_token, "Index variable is not allowed in a range-based for loop.");
       return NULL;
     }
@@ -1386,8 +1385,8 @@ static AstStmt *parse_stmt_for(Parser *parser) {
   if (!body) return NULL;
 
   AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_FOR, start_loc);
-  stmt->stmt_for.var_name = var_name;
-  stmt->stmt_for.index_name = index_name;
+  stmt->stmt_for.var = var;
+  stmt->stmt_for.index = index;
   stmt->stmt_for.by_ref = by_ref;
   stmt->stmt_for.start = start;
   stmt->stmt_for.end = end;
@@ -1554,14 +1553,12 @@ AstStmt *parse_stmt(Parser *parser) {
 
 // IDENT [ ':' type ] [ '=' expression ]  -- a field, parameter or variant; `what` names it in errors.
 static bool parse_named_element(Parser *parser, const char *what, bool requires_type, NamedElement *element) {
-  SourceLoc loc = parser->current.loc;
-
   if (!match(parser, TOKEN_IDENT)) {
     error_at(parser, parser->current, "Expected %s name.", what);
     return false;
   }
 
-  const char *name = parse_identifier_name(parser);
+  AstName name = parse_name(parser);
 
   AstType *ast_type = NULL;
   if (requires_type) {
@@ -1581,7 +1578,6 @@ static bool parse_named_element(Parser *parser, const char *what, bool requires_
   }
 
   *element = (NamedElement){
-    .loc = loc,
     .name = name,
     .type = ast_type,
     .value = value,
@@ -1596,8 +1592,8 @@ static AstDecl *parse_decl_struct(Parser *parser) {
 
   expect(parser, TOKEN_STRUCT);
 
-  const char *struct_name = consume_identifier(parser, "Expected struct name after 'struct'.");
-  if (!struct_name) return NULL;
+  AstName struct_name = consume_identifier(parser, "Expected struct name after 'struct'.");
+  if (!struct_name.text) return NULL;
 
   if (!consume(parser, TOKEN_LBRACE, "Expected '{' after struct name.")) return NULL;
 
@@ -1612,7 +1608,6 @@ static AstDecl *parse_decl_struct(Parser *parser) {
       AstStructField field = {
         .name = field_element.name,
         .type = field_element.type,
-        .loc = field_element.loc,
         .default_value = field_element.value,
       };
       da_append(fields, field);
@@ -1629,7 +1624,7 @@ static AstDecl *parse_decl_struct(Parser *parser) {
   }
 
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_STRUCT, start_loc);
-  decl->decl_struct.name = struct_name;
+  decl->name = struct_name;
   decl->decl_struct.fields = move_to_arena(parser, fields, sizeof(AstStructField), &decl->decl_struct.field_count);
 
   return decl;
@@ -1641,8 +1636,8 @@ static AstDecl *parse_decl_enum(Parser *parser) {
 
   expect(parser, TOKEN_ENUM);
 
-  const char *enum_name = consume_identifier(parser, "Expected enum name after 'enum'.");
-  if (!enum_name) return NULL;
+  AstName enum_name = consume_identifier(parser, "Expected enum name after 'enum'.");
+  if (!enum_name.text) return NULL;
 
   if (!consume(parser, TOKEN_LBRACE, "Expected '{' after enum name.")) return NULL;
 
@@ -1657,7 +1652,6 @@ static AstDecl *parse_decl_enum(Parser *parser) {
       AstEnumVariant variant = {
         .name = variant_element.name,
         .value = variant_element.value,
-        .loc = variant_element.loc,
       };
       da_append(variants, variant);
     } else {
@@ -1673,7 +1667,7 @@ static AstDecl *parse_decl_enum(Parser *parser) {
   }
 
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_ENUM, start_loc);
-  decl->decl_enum.name = enum_name;
+  decl->name = enum_name;
   decl->decl_enum.variants = move_to_arena(parser, variants, sizeof(AstEnumVariant), &decl->decl_enum.variant_count);
 
   return decl;
@@ -1687,7 +1681,7 @@ static AstDecl *parse_decl_global_var(Parser *parser, bool is_extern) {
   if (!parse_variable(parser, is_extern, &var)) return NULL;
 
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_GLOBAL_VAR, start_loc);
-  decl->decl_global_var.name = var.name;
+  decl->name = var.name;
   decl->decl_global_var.type = var.type;
   decl->decl_global_var.init = var.init;
   decl->decl_global_var.is_extern = is_extern;
@@ -1722,7 +1716,6 @@ static bool parse_params(Parser *parser, AstDeclFunction *func_decl) {
       AstParam param = {
         .name = param_element.name,
         .type = param_element.type,
-        .loc = param_element.loc,
         .default_value = param_element.value,
       };
       da_append(params, param);
@@ -1756,9 +1749,9 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
     expect(parser, TOKEN_DOT);
   }
 
-  const char *func_name = consume_identifier(
+  AstName func_name = consume_identifier(
     parser, owner_ast_type ? "Expected method name after '.'." : "Expected function name after 'fn'.");
-  if (!func_name) return NULL;
+  if (!func_name.text) return NULL;
 
   if (owner_ast_type && is_extern) {
     error_at(parser, parser->previous, "Extern methods are not supported.");
@@ -1770,7 +1763,7 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
   AstDecl *decl = ast_decl_new(&parser->comp_unit->arena, AST_DECL_FUNCTION, start_loc);
   AstDeclFunction *func_decl = &decl->decl_function;
 
-  func_decl->name = func_name;
+  decl->name = func_name;
   func_decl->owner = owner_ast_type;
   func_decl->is_extern = is_extern;
 
@@ -1785,7 +1778,7 @@ static AstDecl *parse_decl_function(Parser *parser, bool is_extern) {
   if (is_extern) {
     consume(parser, TOKEN_SEMICOLON, "Expected ';' after extern function declaration.");
   } else if (check(parser, TOKEN_SEMICOLON)) {
-    error_at(parser, parser->previous, "Function '%s' has no body; add one or declare it 'extern'.", func_name);
+    error_at(parser, parser->previous, "Function '%s' has no body; add one or declare it 'extern'.", func_name.text);
     return NULL;
   } else {
     if (check(parser, TOKEN_LBRACE)) parser->panic_mode = false;
@@ -1856,7 +1849,7 @@ static AstType *parse_type_named(Parser *parser) {
   expect(parser, TOKEN_IDENT);
 
   AstType *ast_type = ast_type_new(&parser->comp_unit->arena, AST_TYPE_NAMED, start_loc);
-  ast_type->type_named.name = parse_identifier_name(parser);
+  ast_type->type_named.name = parse_name(parser).text;
 
   return ast_type;
 }

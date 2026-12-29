@@ -1143,11 +1143,14 @@ static bool sema_is_duplicate_literal_field(SemaContext *ctx, const AstExprStruc
   const AstExprStructLiteralField *field = &struct_literal->fields[index];
 
   for (uint32_t i = 0; i < index; i++) {
-    if (struct_literal->fields[i].name != field->name) continue;
+    if (struct_literal->fields[i].name.text != field->name.text) continue;
 
-    sema_error(
-      ctx, field->loc, "Duplicate field '%s' in struct literal for '%s'", field->name, type_display_name(struct_type));
-    sema_note(ctx, struct_literal->fields[i].loc, "Previous initialiser is here");
+    sema_error(ctx,
+               field->name.loc,
+               "Duplicate field '%s' in struct literal for '%s'",
+               field->name.text,
+               type_display_name(struct_type));
+    sema_note(ctx, struct_literal->fields[i].name.loc, "Previous initialiser is here");
 
     return true;
   }
@@ -1188,23 +1191,23 @@ static void sema_struct_literal_field(SemaContext *ctx, AstExprStructLiteral *st
                                       uint32_t index) {
   AstExprStructLiteralField *field = &struct_literal->fields[index];
 
-  const char *field_name = field->name ? field->name : struct_type->structure.fields[index].name;
+  const char *field_name = field->name.text ? field->name.text : struct_type->structure.fields[index].name;
 
   const TypeField *type_field = type_find_field(struct_type, field_name);
   if (!type_field) {
-    sema_error(ctx, field->loc, "Struct '%s' has no field '%s'", type_display_name(struct_type), field_name);
-    sema_note(ctx, struct_type->structure.decl->loc, "'%s' is declared here", type_display_name(struct_type));
+    sema_error(ctx, field->name.loc, "Struct '%s' has no field '%s'", type_display_name(struct_type), field_name);
+    sema_note(ctx, struct_type->structure.decl->name.loc, "'%s' is declared here", type_display_name(struct_type));
     return;
   }
 
-  if (field->name && sema_is_duplicate_literal_field(ctx, struct_literal, struct_type, index)) return;
+  if (field->name.text && sema_is_duplicate_literal_field(ctx, struct_literal, struct_type, index)) return;
 
   Type *value_type = sema_expr_hint(ctx, field->value, type_field->type);
   if (value_type == type_error) return;
 
   if (!type_can_widen_to(value_type, type_field->type)) {
     sema_error(ctx,
-               field->loc,
+               field->value->loc,
                "Field '%s' of struct '%s' expects type '%s', but got '%s'",
                field_name,
                type_display_name(struct_type),
@@ -1240,7 +1243,7 @@ static Type *sema_expr_struct_literal(SemaContext *ctx, AstExpr *expr, Type *hin
 
   bool has_named = false, has_positional = false;
   for (uint32_t i = 0; i < field_count; i++) {
-    if (struct_literal->fields[i].name == NULL) {
+    if (struct_literal->fields[i].name.text == NULL) {
       has_positional = true;
     } else {
       has_named = true;
@@ -1468,10 +1471,10 @@ static Symbol *sema_named_type_sym(SemaContext *ctx, AstExpr *expr) {
 }
 
 // Finds a method of `owner_type`, or reports that there is none.
-static Symbol *sema_find_method(SemaContext *ctx, SourceLoc loc, Type *owner_type, const char *name) {
-  Symbol *method_sym = st_get(&ctx->symbol_table, mangle_name(ctx, owner_type, name));
+static Symbol *sema_find_method(SemaContext *ctx, Type *owner_type, AstName name) {
+  Symbol *method_sym = st_get(&ctx->symbol_table, mangle_name(ctx, owner_type, name.text));
   if (!method_sym) {
-    sema_error(ctx, loc, "Type '%s' has no method named '%s'", type_display_name(owner_type), name);
+    sema_error(ctx, name.loc, "Type '%s' has no method named '%s'", type_display_name(owner_type), name.text);
   }
 
   if (method_sym && !sema_resolve_decl(ctx, method_sym->decl)) return NULL;
@@ -1483,11 +1486,11 @@ static Symbol *sema_find_method(SemaContext *ctx, SourceLoc loc, Type *owner_typ
 static Type *sema_enum_variant(SemaContext *ctx, AstExpr *expr, const Symbol *type_sym) {
   if (!sema_resolve_decl(ctx, type_sym->decl)) return type_error;
 
-  const char *name = expr->expr_member.member;
-  const TypeEnumVariant *variant = type_find_variant(type_sym->type, name);
+  AstName name = expr->expr_member.member;
+  const TypeEnumVariant *variant = type_find_variant(type_sym->type, name.text);
 
   if (!variant) {
-    sema_error(ctx, expr->loc, "Enum '%s' has no variant named '%s'", type_display_name(type_sym->type), name);
+    sema_error(ctx, name.loc, "Enum '%s' has no variant named '%s'", type_display_name(type_sym->type), name.text);
     return type_error;
   }
 
@@ -1506,7 +1509,7 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   if (type_sym) {
     if (type_is_enum(type_sym->type)) return sema_enum_variant(ctx, expr, type_sym);
 
-    Symbol *method_sym = sema_find_method(ctx, expr->loc, type_sym->type, member->member);
+    Symbol *method_sym = sema_find_method(ctx, type_sym->type, member->member);
 
     if (method_sym) {
       sema_error(ctx, expr->loc, "'%s' is a function, not a value (did you mean to call it?)", method_sym->name);
@@ -1522,7 +1525,7 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
 
   object_type = type_strip_pointer(object_type);
 
-  if (type_is_array(object_type) && strcmp(member->member, "len") == 0) {
+  if (type_is_array(object_type) && strcmp(member->member.text, "len") == 0) {
     if (!expr_has_side_effects(member->object)) {
       AstExprLiteral length = {.kind = AST_LITERAL_INT, .int_value.magnitude = object_type->array.length};
       sema_set_constant(ctx, expr, length);
@@ -1531,12 +1534,16 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
     return type_i64;
   }
 
-  const TypeField *field = type_find_field(object_type, member->member);
+  const TypeField *field = type_find_field(object_type, member->member.text);
   if (!field) {
-    sema_error(ctx, expr->loc, "Type '%s' has no field named '%s'", type_display_name(object_type), member->member);
+    sema_error(ctx,
+               member->member.loc,
+               "Type '%s' has no field named '%s'",
+               type_display_name(object_type),
+               member->member.text);
     // A slice has no declaration to point at
     if (type_is_struct(object_type) && object_type->structure.decl) {
-      sema_note(ctx, object_type->structure.decl->loc, "'%s' is declared here", type_display_name(object_type));
+      sema_note(ctx, object_type->structure.decl->name.loc, "'%s' is declared here", type_display_name(object_type));
     }
     return type_error;
   }
@@ -1653,7 +1660,7 @@ static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExp
 
   Type *owner_type = type_strip_pointer(object_type);
 
-  Symbol *method_sym = sema_find_method(ctx, callee->loc, owner_type, callee->expr_member.member);
+  Symbol *method_sym = sema_find_method(ctx, owner_type, callee->expr_member.member);
   if (!method_sym) {
     return NULL;
   }
@@ -1662,7 +1669,7 @@ static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExp
 
   if (func_type->param_count == 0) {
     sema_error(ctx,
-               callee->loc,
+               callee->expr_member.member.loc,
                "Method '%s' of '%s' does not have a receiver parameter",
                method_sym->name,
                type_display_name(owner_type));
@@ -1684,7 +1691,7 @@ static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExp
     receiver = sema_wrap_receiver(ctx, object, AST_EXPR_DEREF);
   } else {
     sema_error(ctx,
-               callee->loc,
+               callee->expr_member.member.loc,
                "Method '%s' of '%s' has receiver parameter of type '%s', but called on '%s'",
                method_sym->name,
                type_display_name(owner_type),
@@ -1712,7 +1719,7 @@ static Symbol *sema_call_target(SemaContext *ctx, AstExpr *expr, AstExpr **recei
     Symbol *type_sym = sema_named_type_sym(ctx, callee->expr_member.object);
 
     // A static method takes no receiver
-    if (type_sym) return sema_find_method(ctx, callee->loc, type_sym->type, callee->expr_member.member);
+    if (type_sym) return sema_find_method(ctx, type_sym->type, callee->expr_member.member);
 
     return sema_call_instance_method(ctx, expr, receiver);
   }
@@ -2510,23 +2517,23 @@ static Type *sema_local_var_storage_type(SemaContext *ctx, AstStmt *stmt, Type *
   AstStmtLocalVar *local_var_stmt = &stmt->stmt_local_var;
 
   const char *noun = variable_noun(local_var_stmt->is_const);
-  const char *name = local_var_stmt->name;
+  const char *name = local_var_stmt->name.text;
 
   Type *init_type = local_var_stmt->init ? local_var_stmt->init->type : NULL;
 
   if (local_var_stmt->is_undef && !expected_type) {
-    sema_error(ctx, stmt->loc, "Cannot infer type of %s '%s' from an undefined initializer", noun, name);
+    sema_error(ctx, local_var_stmt->name.loc, "Cannot infer type of %s '%s' from an undefined initializer", noun, name);
     return type_error;
   }
 
   Type *var_type = expected_type ? expected_type : type_default(init_type);
   assert(var_type && "the parser requires a type annotation or an initializer");
 
-  var_type = sema_require_storage(ctx, stmt->loc, noun, name, var_type);
+  var_type = sema_require_storage(ctx, local_var_stmt->name.loc, noun, name, var_type);
 
   if (local_var_stmt->is_undef) {
     if (local_var_stmt->is_const && var_type != type_error) {
-      sema_error(ctx, stmt->loc, "Constant '%s' must be initialized", name);
+      sema_error(ctx, local_var_stmt->name.loc, "Constant '%s' must be initialized", name);
     }
   } else if (init_type) {
     if (expected_type && !type_can_widen_to(init_type, var_type)) {
@@ -2559,7 +2566,7 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
 
   Type *var_type = is_untyped ? init->type : sema_local_var_storage_type(ctx, stmt, expected_type);
 
-  local_var_stmt->symbol = sema_declare_local(ctx, local_var_stmt->name, var_type, stmt->loc);
+  local_var_stmt->symbol = sema_declare_local(ctx, local_var_stmt->name.text, var_type, local_var_stmt->name.loc);
   if (!local_var_stmt->symbol) return;
 
   local_var_stmt->symbol->is_const = is_const;
@@ -2582,7 +2589,7 @@ static void sema_stmt_return(SemaContext *ctx, AstStmt *stmt) {
     sema_error(ctx,
                return_stmt->value ? return_stmt->value->loc : stmt->loc,
                "Function '%s' expects return type '%s', but got incompatible '%s'",
-               ctx->current_function->decl_function.name,
+               ctx->current_function->name.text,
                type_display_name(expected_type),
                type_display_name(actual_type));
     return;
@@ -2690,11 +2697,11 @@ static void sema_stmt_for(SemaContext *ctx, AstStmt *stmt) {
 
   uint32_t outer_start = scope_enter(ctx);
 
-  for_stmt->var_symbol = sema_declare_local(ctx, for_stmt->var_name, var_type, stmt->loc);
+  for_stmt->var_symbol = sema_declare_local(ctx, for_stmt->var.text, var_type, for_stmt->var.loc);
   if (for_stmt->var_symbol) for_stmt->var_symbol->is_const = true;
 
-  if (for_stmt->index_name) {
-    for_stmt->index_symbol = sema_declare_local(ctx, for_stmt->index_name, type_i64, stmt->loc);
+  if (for_stmt->index.text) {
+    for_stmt->index_symbol = sema_declare_local(ctx, for_stmt->index.text, type_i64, for_stmt->index.loc);
     if (for_stmt->index_symbol) for_stmt->index_symbol->is_const = true;
   }
 
@@ -2844,10 +2851,10 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
 
 // Declares a top-level name. A redeclaration gets a symbol that is in no scope, so it can still be analysed.
 static Symbol *sema_declare(SemaContext *ctx, AstDecl *decl, const char *name, SymbolKind kind, Type *type) {
-  Symbol *sym = scope_insert(ctx, name, kind, type, decl->loc);
+  Symbol *sym = scope_insert(ctx, name, kind, type, decl->name.loc);
   if (!sym) {
-    sema_error_redeclaration(ctx, decl->loc, scope_lookup_current(ctx, name));
-    sym = symbol_new(ctx, name, kind, type, decl->loc);
+    sema_error_redeclaration(ctx, decl->name.loc, scope_lookup_current(ctx, name));
+    sym = symbol_new(ctx, name, kind, type, decl->name.loc);
   }
 
   sym->decl = decl;
@@ -2858,38 +2865,34 @@ static Symbol *sema_declare(SemaContext *ctx, AstDecl *decl, const char *name, S
 
 // Declares a struct with an empty type, which other types can refer to before `sema_resolve_struct` fills it in.
 static void sema_declare_struct(SemaContext *ctx, AstDecl *decl) {
-  AstDeclStruct *struct_decl = &decl->decl_struct;
-
   Type *struct_type = arena_alloc(&ctx->comp_unit->arena, sizeof(Type));
   *struct_type = (Type){
     .kind = TYPE_KIND_STRUCT,
-    .name = struct_decl->name,
+    .name = decl->name.text,
     .structure = {.decl = decl},
   };
 
-  sema_declare(ctx, decl, struct_decl->name, SYMBOL_TYPE, struct_type);
+  sema_declare(ctx, decl, decl->name.text, SYMBOL_TYPE, struct_type);
 }
 
 // The global has the error type until it is resolved.
 static void sema_declare_enum(SemaContext *ctx, AstDecl *decl) {
-  AstDeclEnum *enum_decl = &decl->decl_enum;
-
   Type *enum_type = arena_alloc(&ctx->comp_unit->arena, sizeof(Type));
   *enum_type = (Type){
     .kind = TYPE_KIND_ENUM,
-    .name = enum_decl->name,
+    .name = decl->name.text,
     .size = type_size(type_i32),
     .alignment = type_alignment(type_i32),
     .enumeration = {.base_type = type_i32},
   };
 
-  sema_declare(ctx, decl, enum_decl->name, SYMBOL_TYPE, enum_type);
+  sema_declare(ctx, decl, decl->name.text, SYMBOL_TYPE, enum_type);
 }
 
 static void sema_declare_global_var(SemaContext *ctx, AstDecl *decl) {
   AstDeclGlobalVar *var_decl = &decl->decl_global_var;
 
-  Symbol *var_sym = sema_declare(ctx, decl, var_decl->name, SYMBOL_GLOBAL_VAR, type_error);
+  Symbol *var_sym = sema_declare(ctx, decl, decl->name.text, SYMBOL_GLOBAL_VAR, type_error);
   var_sym->is_const = var_decl->is_const;
 }
 
@@ -2897,7 +2900,7 @@ static void sema_declare_global_var(SemaContext *ctx, AstDecl *decl) {
 static void sema_declare_function(SemaContext *ctx, AstDecl *decl) {
   AstDeclFunction *func_decl = &decl->decl_function;
 
-  const char *name = func_decl->name;
+  const char *name = decl->name.text;
   bool owner_ok = true;
 
   if (func_decl->owner) {
@@ -2905,11 +2908,14 @@ static void sema_declare_function(SemaContext *ctx, AstDecl *decl) {
     Type *owner_type = owner_sym && owner_sym->kind == SYMBOL_TYPE ? owner_sym->type : sema_type(ctx, func_decl->owner);
 
     if (type_can_have_methods(owner_type)) {
-      name = mangle_name(ctx, owner_type, func_decl->name);
+      name = mangle_name(ctx, owner_type, decl->name.text);
     } else {
       if (owner_type && owner_type != type_error) {
-        sema_error(
-          ctx, decl->loc, "Cannot declare method '%s' on type '%s'", func_decl->name, type_display_name(owner_type));
+        sema_error(ctx,
+                   func_decl->owner->loc,
+                   "Cannot declare method '%s' on type '%s'",
+                   decl->name.text,
+                   type_display_name(owner_type));
       }
       owner_ok = false;
     }
@@ -2924,7 +2930,7 @@ static void sema_declare_function(SemaContext *ctx, AstDecl *decl) {
   if (owner_ok) {
     sema_declare(ctx, decl, name, SYMBOL_FUNCTION, func_type);
   } else {
-    decl->symbol = symbol_new(ctx, name, SYMBOL_FUNCTION, func_type, decl->loc);
+    decl->symbol = symbol_new(ctx, name, SYMBOL_FUNCTION, func_type, decl->name.loc);
     decl->symbol->decl = decl;
   }
 }
@@ -2956,14 +2962,15 @@ static void sema_declare_decl(SemaContext *ctx, AstDecl *decl) {
 // Resolve: types
 
 // Reports field `index` of a struct if an earlier one has the same name.
-static bool sema_is_duplicate_field(SemaContext *ctx, const AstDeclStruct *struct_decl, uint32_t index) {
+static bool sema_is_duplicate_field(SemaContext *ctx, const AstDecl *decl, uint32_t index) {
+  const AstDeclStruct *struct_decl = &decl->decl_struct;
   const AstStructField *field = &struct_decl->fields[index];
 
   for (uint32_t i = 0; i < index; i++) {
-    if (struct_decl->fields[i].name != field->name) continue;
+    if (struct_decl->fields[i].name.text != field->name.text) continue;
 
-    sema_error(ctx, field->loc, "Duplicate field '%s' in struct '%s'", field->name, struct_decl->name);
-    sema_note(ctx, struct_decl->fields[i].loc, "Previously declared here");
+    sema_error(ctx, field->name.loc, "Duplicate field '%s' in struct '%s'", field->name.text, decl->name.text);
+    sema_note(ctx, struct_decl->fields[i].name.loc, "Previously declared here");
     return true;
   }
 
@@ -2987,21 +2994,22 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   uint32_t max_align = 1;
 
   if (field_count == 0) {
-    sema_error(ctx, decl->loc, "Struct '%s' has no fields", struct_decl->name);
+    sema_error(ctx, decl->name.loc, "Struct '%s' has no fields", decl->name.text);
   }
 
   for (uint32_t i = 0; i < field_count; i++) {
     AstStructField *field = &struct_decl->fields[i];
 
-    Type *field_type = sema_require_storage(ctx, field->loc, "field", field->name, sema_type(ctx, field->type));
+    Type *field_type =
+      sema_require_storage(ctx, field->name.loc, "field", field->name.text, sema_type(ctx, field->type));
 
-    if (sema_is_duplicate_field(ctx, struct_decl, i)) {
+    if (sema_is_duplicate_field(ctx, decl, i)) {
       field_type = type_error;
     }
 
     current_offset = align_to(current_offset, type_alignment(field_type));
 
-    fields[i] = (TypeField){.name = field->name, .type = field_type, .offset = current_offset};
+    fields[i] = (TypeField){.name = field->name.text, .type = field_type, .offset = current_offset};
 
     current_offset += type_size(field_type);
     max_align = type_alignment(field_type) > max_align ? type_alignment(field_type) : max_align;
@@ -3010,7 +3018,7 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
   uint64_t total_size = align_to(current_offset, max_align);
 
   if (total_size > TYPE_MAX_SIZE) {
-    sema_error(ctx, decl->loc, "Struct '%s' is too large", struct_decl->name);
+    sema_error(ctx, decl->name.loc, "Struct '%s' is too large", decl->name.text);
     total_size = 1;
   }
 
@@ -3024,14 +3032,15 @@ static void sema_resolve_struct(SemaContext *ctx, AstDecl *decl) {
 }
 
 // Reports variant `index` of an enum if an earlier one has the same name.
-static bool sema_is_duplicate_variant(SemaContext *ctx, const AstDeclEnum *enum_decl, uint32_t index) {
+static bool sema_is_duplicate_variant(SemaContext *ctx, const AstDecl *decl, uint32_t index) {
+  const AstDeclEnum *enum_decl = &decl->decl_enum;
   const AstEnumVariant *variant = &enum_decl->variants[index];
 
   for (uint32_t i = 0; i < index; i++) {
-    if (enum_decl->variants[i].name != variant->name) continue;
+    if (enum_decl->variants[i].name.text != variant->name.text) continue;
 
-    sema_error(ctx, variant->loc, "Duplicate variant '%s' of enum '%s'", variant->name, enum_decl->name);
-    sema_note(ctx, enum_decl->variants[i].loc, "Previously declared here");
+    sema_error(ctx, variant->name.loc, "Duplicate variant '%s' of enum '%s'", variant->name.text, decl->name.text);
+    sema_note(ctx, enum_decl->variants[i].name.loc, "Previously declared here");
     return true;
   }
 
@@ -3047,14 +3056,14 @@ static AstExpr *sema_enum_variant_value(SemaContext *ctx, AstEnumVariant *varian
 
     if (!type_int_fits(base_type, literal.int_value.negative, literal.int_value.magnitude)) {
       sema_error(ctx,
-                 variant->loc,
+                 variant->name.loc,
                  "Enum variant '%s' has value %ld, which does not fit in type '%s'",
-                 variant->name,
+                 variant->name.text,
                  next_value,
                  type_display_name(base_type));
     }
 
-    variant->value = ast_expr_new(&ctx->comp_unit->arena, AST_EXPR_LITERAL, variant->loc);
+    variant->value = ast_expr_new(&ctx->comp_unit->arena, AST_EXPR_LITERAL, variant->name.loc);
     sema_set_constant(ctx, variant->value, literal);
     return variant->value;
   }
@@ -3064,9 +3073,9 @@ static AstExpr *sema_enum_variant_value(SemaContext *ctx, AstEnumVariant *varian
 
   if (!type_can_widen_to(value_type, base_type)) {
     sema_error(ctx,
-               variant->loc,
+               variant->name.loc,
                "Enum variant '%s' has type '%s', which cannot be converted to '%s'",
-               variant->name,
+               variant->name.text,
                type_display_name(value_type),
                type_display_name(base_type));
     return NULL;
@@ -3075,7 +3084,7 @@ static AstExpr *sema_enum_variant_value(SemaContext *ctx, AstEnumVariant *varian
   sema_coerce(ctx, &variant->value, base_type);
 
   if (!variant->value->constant) {
-    sema_error(ctx, variant->loc, "Enum variant '%s' must be a constant", variant->name);
+    sema_error(ctx, variant->name.loc, "Enum variant '%s' must be a constant", variant->name.text);
     return NULL;
   }
 
@@ -3088,7 +3097,7 @@ static void sema_resolve_enum(SemaContext *ctx, AstDecl *decl) {
   uint32_t variant_count = enum_decl->variant_count;
 
   if (variant_count == 0) {
-    sema_error(ctx, decl->loc, "Enum '%s' has no variants", enum_decl->name);
+    sema_error(ctx, decl->name.loc, "Enum '%s' has no variants", decl->name.text);
     return;
   }
 
@@ -3097,10 +3106,10 @@ static void sema_resolve_enum(SemaContext *ctx, AstDecl *decl) {
 
   for (uint32_t i = 0; i < variant_count; i++) {
     AstEnumVariant *variant = &enum_decl->variants[i];
-    variants[i] = (TypeEnumVariant){.name = variant->name};
+    variants[i] = (TypeEnumVariant){.name = variant->name.text};
 
     AstExpr *value = sema_enum_variant_value(ctx, variant, enumeration->base_type, next_value);
-    if (!value || sema_is_duplicate_variant(ctx, enum_decl, i)) continue;
+    if (!value || sema_is_duplicate_variant(ctx, decl, i)) continue;
 
     int64_t number;
     if (sema_int_literal(value, &number)) next_value = number + 1;
@@ -3196,7 +3205,7 @@ static void sema_type_global_init(SemaContext *ctx, AstDecl *decl) {
   if (!sema_check_constant(ctx, var_decl->init, var_sym)) return;
 
   if (var_sym->type == type_error) {
-    var_sym->type = sema_require_storage(ctx, decl->loc, variable_noun(var_decl->is_const), var_sym->name, type);
+    var_sym->type = sema_require_storage(ctx, decl->name.loc, variable_noun(var_decl->is_const), var_sym->name, type);
   }
 
   sema_set_constant_value(var_sym, var_decl->init);
@@ -3210,12 +3219,12 @@ static void sema_resolve_global_var(SemaContext *ctx, AstDecl *decl) {
 
   if (var_decl->type && !sema_is_inferred_array(var_decl->type)) {
     Type *type = sema_type(ctx, var_decl->type);
-    var_sym->type = sema_require_storage(ctx, decl->loc, variable_noun(var_decl->is_const), var_sym->name, type);
+    var_sym->type = sema_require_storage(ctx, decl->name.loc, variable_noun(var_decl->is_const), var_sym->name, type);
   }
 
   if (var_decl->is_extern && (init || !var_decl->type)) {
     sema_error(ctx,
-               decl->loc,
+               decl->name.loc,
                "Extern %s '%s' needs a type and cannot have an initializer",
                variable_noun(var_decl->is_const),
                var_sym->name);
@@ -3223,9 +3232,9 @@ static void sema_resolve_global_var(SemaContext *ctx, AstDecl *decl) {
   } else if (init && init->kind == AST_EXPR_LITERAL && init->expr_literal.kind == AST_LITERAL_UNDEF) {
     if (!var_decl->type) {
       const char *what = var_decl->is_const ? "Constant" : "Variable";
-      sema_error(ctx, decl->loc, "%s '%s' needs a type", what, var_sym->name);
+      sema_error(ctx, decl->name.loc, "%s '%s' needs a type", what, var_sym->name);
     } else if (var_decl->is_const) {
-      sema_error(ctx, decl->loc, "Constant '%s' must be initialized", var_sym->name);
+      sema_error(ctx, decl->name.loc, "Constant '%s' must be initialized", var_sym->name);
     }
     var_decl->init = NULL;
   }
@@ -3244,14 +3253,17 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
 
   for (uint32_t i = 0; i < func_decl->param_count; i++) {
     AstParam *param = &func_decl->params[i];
-    param_types[i] = sema_require_storage(ctx, param->loc, "parameter", param->name, sema_type(ctx, param->type));
+    param_types[i] =
+      sema_require_storage(ctx, param->name.loc, "parameter", param->name.text, sema_type(ctx, param->type));
 
     if (param->default_value) continue;
 
     // The required count lags behind `i` once any earlier parameter has a default
     if (required_count != i) {
-      sema_error(
-        ctx, param->loc, "Required parameter '%s' cannot follow a parameter with a default value", param->name);
+      sema_error(ctx,
+                 param->name.loc,
+                 "Required parameter '%s' cannot follow a parameter with a default value",
+                 param->name.text);
     }
     required_count++;
   }
@@ -3262,8 +3274,10 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
       first_default++;
     }
 
-    sema_error(
-      ctx, func_decl->params[first_default].loc, "Variadic function '%s' cannot have default values", func_decl->name);
+    sema_error(ctx,
+               func_decl->params[first_default].name.loc,
+               "Variadic function '%s' cannot have default values",
+               decl->name.text);
   }
 
   sym->type->function = (TypeFunction){
@@ -3353,7 +3367,7 @@ static void sema_defaults_struct(SemaContext *ctx, AstDecl *decl) {
     AstStructField *field = &struct_decl->fields[i];
     if (!field->default_value) continue;
 
-    sema_default_value(ctx, &field->default_value, fields[i].type, "field", field->name);
+    sema_default_value(ctx, &field->default_value, fields[i].type, "field", field->name.text);
     fields[i].default_value = field->default_value;
   }
 }
@@ -3366,7 +3380,7 @@ static void sema_defaults_function(SemaContext *ctx, AstDecl *decl) {
     AstParam *param = &func_decl->params[i];
     if (!param->default_value) continue;
 
-    sema_default_value(ctx, &param->default_value, param_types[i], "parameter", param->name);
+    sema_default_value(ctx, &param->default_value, param_types[i], "parameter", param->name.text);
   }
 }
 
@@ -3452,7 +3466,7 @@ static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
     AstParam *param = &func_decl->params[i];
     Type *param_type = func_type->function.param_types[i];
 
-    param->symbol = sema_declare_local(ctx, param->name, param_type, param->loc);
+    param->symbol = sema_declare_local(ctx, param->name.text, param_type, param->name.loc);
   }
 
   // The body shares the scope of the parameters, so a local cannot repeat the name of a parameter
@@ -3464,7 +3478,7 @@ static void sema_check_function(SemaContext *ctx, AstDecl *decl) {
       sema_error(ctx,
                  func_decl->body->loc,
                  "Function '%s' with non-void return type '%s' does not return a value on all paths",
-                 func_decl->name,
+                 decl->name.text,
                  type_display_name(return_type));
     }
   }
@@ -3498,10 +3512,9 @@ static void sema_complete_struct_literal(SemaContext *ctx, AstExpr *expr) {
     if (!field->default_value || struct_literal_sets_field(struct_literal, field->offset)) continue;
 
     fields[field_count++] = (AstExprStructLiteralField){
-      .name = field->name,
+      .name = {.text = field->name, .loc = expr->loc},
       .value = field->default_value,
       .offset = field->offset,
-      .loc = expr->loc,
     };
   }
 

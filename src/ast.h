@@ -40,6 +40,12 @@ typedef enum {
   LOGIC_AND,
 } LogicalOp;
 
+// A name in the source and where it is written, which is where diagnostics about it point
+typedef struct {
+  const char *text; // Interned; NULL when the name is absent
+  SourceLoc loc;
+} AstName;
+
 // Expression nodes
 
 typedef enum {
@@ -134,10 +140,9 @@ typedef struct {
 } AstExprArrayLiteral;
 
 typedef struct {
-  const char *name; // NULL when the initialiser is unnamed
+  AstName name; // Its text is NULL when the initialiser is unnamed, and its location is then the value's
   AstExpr *value;
   uint32_t offset; // Filled in by sema
-  SourceLoc loc;
 } AstExprStructLiteralField;
 
 typedef struct {
@@ -167,7 +172,7 @@ typedef struct {
 
 typedef struct {
   AstExpr *object;
-  const char *member;
+  AstName member;
   uint32_t offset; // Filled in by sema
 } AstExprMember;
 
@@ -272,7 +277,7 @@ typedef struct {
 } AstStmtExpression;
 
 typedef struct {
-  const char *name;
+  AstName name;
   AstType *type;
   AstExpr *init;
   bool is_const;
@@ -297,9 +302,9 @@ typedef struct {
 } AstStmtWhile;
 
 typedef struct {
-  const char *var_name;   // The loop variable: a counter or an element
-  const char *index_name; // NULL without an index
-  bool by_ref;            // The variable is a pointer to the element
+  AstName var;   // The loop variable: a counter or an element
+  AstName index; // Its text is NULL without an index
+  bool by_ref;   // The variable is a pointer to the element
 
   // Either a range, with `end` excluded, or an iterable; the unused fields are NULL
   AstExpr *start;
@@ -356,27 +361,22 @@ typedef enum {
 } AstDeclKind;
 
 typedef struct {
-  SourceLoc loc;
-  const char *name;
+  AstName name;
   AstType *type;
   AstExpr *default_value;
 } AstStructField;
 
 typedef struct {
-  const char *name;
-
   AstStructField *fields;
   uint32_t field_count;
 } AstDeclStruct;
 
 typedef struct {
-  SourceLoc loc;
-  const char *name;
+  AstName name;
   AstExpr *value;
 } AstEnumVariant;
 
 typedef struct {
-  const char *name;
   AstType *type;
 
   AstEnumVariant *variants;
@@ -384,7 +384,6 @@ typedef struct {
 } AstDeclEnum;
 
 typedef struct {
-  const char *name;
   AstType *type;
   AstExpr *init;
 
@@ -393,16 +392,13 @@ typedef struct {
 } AstDeclGlobalVar;
 
 typedef struct {
-  SourceLoc loc;
-  const char *name;
+  AstName name;
   AstType *type;
   AstExpr *default_value;
   Symbol *symbol; // Filled in by sema
 } AstParam;
 
 typedef struct {
-  const char *name;
-
   AstType *return_type;
   AstStmt *body;
 
@@ -418,6 +414,7 @@ typedef struct {
 struct AstDecl_ {
   AstDeclKind kind;
   SourceLoc loc;
+  AstName name; // Of a method, without its owner
 
   Symbol *symbol; // Filled in by sema
 

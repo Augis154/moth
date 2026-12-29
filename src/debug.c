@@ -153,8 +153,8 @@ static void print_struct_literal(const AstExprStructLiteral *struct_literal) {
     const AstExprStructLiteralField *field = &struct_literal->fields[i];
 
     printf(" ");
-    if (field->name) {
-      print_exprs(field->name, field->value);
+    if (field->name.text) {
+      print_exprs(field->name.text, field->value);
     } else {
       debug_print_ast_expr(field->value);
     }
@@ -193,7 +193,7 @@ void debug_print_ast_expr(AstExpr *expr) {
   case AST_EXPR_MEMBER:
     printf("(. ");
     debug_print_ast_expr(expr->expr_member.object);
-    printf(" %s)", expr->expr_member.member);
+    printf(" %s)", expr->expr_member.member.text);
     return;
 
   case AST_EXPR_CALL:
@@ -307,7 +307,7 @@ static void print_stmt(AstStmt *stmt, int depth) {
   case AST_STMT_LOCAL_VAR: {
     const AstStmtLocalVar *local_var_stmt = &stmt->stmt_local_var;
     const char *label = local_var_stmt->is_const ? "Constant Declaration" : "Variable Declaration";
-    return print_typed_name(label, local_var_stmt->name, local_var_stmt->type, local_var_stmt->init);
+    return print_typed_name(label, local_var_stmt->name.text, local_var_stmt->type, local_var_stmt->init);
   }
 
   case AST_STMT_RETURN:
@@ -335,8 +335,8 @@ static void print_stmt(AstStmt *stmt, int depth) {
     return;
 
   case AST_STMT_FOR: {
-    printf("For Statement: %s%s", stmt->stmt_for.by_ref ? "&" : "", stmt->stmt_for.var_name);
-    if (stmt->stmt_for.index_name) printf(", %s", stmt->stmt_for.index_name);
+    printf("For Statement: %s%s", stmt->stmt_for.by_ref ? "&" : "", stmt->stmt_for.var.text);
+    if (stmt->stmt_for.index.text) printf(", %s", stmt->stmt_for.index.text);
     printf("\n");
 
     if (stmt->stmt_for.iterable) {
@@ -387,20 +387,20 @@ void debug_print_ast_decl(AstDecl *decl) {
 
   switch (decl->kind) {
   case AST_DECL_STRUCT:
-    printf("Struct Declaration: %s\n", decl->decl_struct.name);
+    printf("Struct Declaration: %s\n", decl->name.text);
     for (uint32_t i = 0; i < decl->decl_struct.field_count; i++) {
       AstStructField *field = &decl->decl_struct.fields[i];
       print_indent(1);
-      print_typed_name("Field", field->name, field->type, field->default_value);
+      print_typed_name("Field", field->name.text, field->type, field->default_value);
     }
     return;
 
   case AST_DECL_ENUM:
-    printf("Enum Declaration: %s\n", decl->decl_enum.name);
+    printf("Enum Declaration: %s\n", decl->name.text);
     for (uint32_t i = 0; i < decl->decl_enum.variant_count; i++) {
       AstEnumVariant *variant = &decl->decl_enum.variants[i];
       print_indent(1);
-      print_typed_name("Variant", variant->name, decl->decl_enum.type, variant->value);
+      print_typed_name("Variant", variant->name.text, decl->decl_enum.type, variant->value);
     }
     return;
 
@@ -408,7 +408,7 @@ void debug_print_ast_decl(AstDecl *decl) {
     const AstDeclGlobalVar *var_decl = &decl->decl_global_var;
     const char *label = var_decl->is_const ? "Global Constant Declaration" : "Global Variable Declaration";
     if (var_decl->is_extern) printf("Extern ");
-    return print_typed_name(label, var_decl->name, var_decl->type, var_decl->init);
+    return print_typed_name(label, decl->name.text, var_decl->type, var_decl->init);
   }
 
   case AST_DECL_FUNCTION:
@@ -419,7 +419,7 @@ void debug_print_ast_decl(AstDecl *decl) {
       print_ast_type(decl->decl_function.owner);
       printf(".");
     }
-    printf("%s", decl->decl_function.name);
+    printf("%s", decl->name.text);
     if (decl->decl_function.return_type) {
       printf(" -> ");
       print_ast_type(decl->decl_function.return_type);
@@ -429,7 +429,7 @@ void debug_print_ast_decl(AstDecl *decl) {
     for (uint32_t i = 0; i < decl->decl_function.param_count; i++) {
       AstParam *param = &decl->decl_function.params[i];
       print_indent(1);
-      print_typed_name("Param", param->name, param->type, param->default_value);
+      print_typed_name("Param", param->name.text, param->type, param->default_value);
     }
     if (!decl->decl_function.is_extern) print_labeled_stmt(1, "Body", decl->decl_function.body);
     return;
