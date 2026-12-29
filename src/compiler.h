@@ -1,6 +1,7 @@
 #ifndef COMPILER_H
 #define COMPILER_H
 
+#include "diag.h"
 #include "lib/arena.h"
 #include "lib/str_table.h"
 
@@ -18,7 +19,7 @@ typedef struct {
   StrTable intern_table;
   StrTable type_table;
 
-  bool had_error;
+  DiagContext diags;
 } CompilationUnit;
 
 typedef struct {

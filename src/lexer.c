@@ -37,11 +37,7 @@ static inline char peek_next(Lexer *lex) {
 }
 
 static inline char advance(Lexer *lex) {
-  char c = *lex->current++;
-  if (c == '\n') {
-    lex->line++;
-  }
-  return c;
+  return *lex->current++;
 }
 
 static bool match(Lexer *lex, char expected) {
@@ -93,13 +89,19 @@ static void skip_whitespace(Lexer *lex) {
 
 // Token builders
 
+// Marks the current position as the start of the next token.
+static void begin_token(Lexer *lex) {
+  lex->token_start = lex->current;
+  lex->token_loc = (SourceLoc){
+    .offset = (uint32_t)(lex->token_start - lex->comp_unit->source),
+  };
+}
+
 static Token new_token(Lexer *lex, TokenKind kind) {
   Token token;
   token.kind = kind;
 
-  token.loc.filename = lex->filename;
-  token.loc.line = lex->line;
-
+  token.loc = lex->token_loc;
   token.lexeme = lex->token_start;
   token.lexeme_len = (size_t)(lex->current - lex->token_start);
   return token;
@@ -107,7 +109,7 @@ static Token new_token(Lexer *lex, TokenKind kind) {
 
 static Token error_token(Lexer *lex, const char *message) {
   Token token = new_token(lex, TOKEN_ERROR);
-  token.lexeme = arena_strdup(lex->arena, message);
+  token.lexeme = arena_strdup(&lex->comp_unit->arena, message);
   token.lexeme_len = strlen(message);
   return token;
 }
@@ -181,25 +183,21 @@ static Token identifier(Lexer *lex) {
   return new_token(lex, TOKEN_IDENT);
 }
 
-static Token unterminated_token(Lexer *lex, TokenKind kind, uint32_t start_line) {
+static Token unterminated_token(Lexer *lex, TokenKind kind) {
   const char *message = kind == TOKEN_CHAR ? "Unterminated character literal" : "Unterminated string";
-  Token token = error_token(lex, message);
-  token.loc.line = start_line;
-  return token;
+  return error_token(lex, message);
 }
 
 // A backslash skips the next character, so an escaped quote does not end the literal.
 static Token quoted(Lexer *lex, char end, TokenKind kind) {
-  uint32_t start_line = lex->line;
-
   while (true) {
     char c = peek(lex);
 
-    if (c == '\0') return unterminated_token(lex, kind, start_line);
+    if (c == '\0') return unterminated_token(lex, kind);
     if (c == end) break;
 
     if (c == '\\') advance(lex);
-    if (peek(lex) == '\0') return unterminated_token(lex, kind, start_line);
+    if (peek(lex) == '\0') return unterminated_token(lex, kind);
 
     advance(lex);
   }
@@ -211,19 +209,18 @@ static Token quoted(Lexer *lex, char end, TokenKind kind) {
 // Lexer public functions
 
 void lexer_init(Lexer *lex, CompilationUnit *comp_unit) {
-  lex->arena = &comp_unit->arena;
-  lex->filename = comp_unit->filename;
+  lex->comp_unit = comp_unit;
+
   lex->source_end = comp_unit->source + comp_unit->source_len;
 
   lex->token_start = comp_unit->source;
   lex->current = comp_unit->source;
-  lex->line = 1;
 }
 
 Token lexer_get_token(Lexer *lex) {
   skip_whitespace(lex);
 
-  lex->token_start = lex->current;
+  begin_token(lex);
 
   if (reached_end(lex)) {
     return new_token(lex, TOKEN_EOF);

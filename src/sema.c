@@ -15,16 +15,11 @@
 #include <stdio.h>
 #include <string.h>
 
-__attribute__((format(printf, 3, 4))) static void sema_error(SemaContext *ctx, SourceLoc loc, const char *format, ...) {
-  ctx->comp_unit->had_error = true;
-
+PRINTF_LIKE(3, 4)
+static void sema_error(SemaContext *ctx, SourceLoc loc, const char *format, ...) {
   va_list args;
   va_start(args, format);
-
-  fprintf(stderr, "[line %u] Error: ", loc.line);
-  vfprintf(stderr, format, args);
-  fprintf(stderr, "\n");
-
+  diag_vreport(&ctx->comp_unit->diags, DIAG_ERROR, loc, NULL, format, args);
   va_end(args);
 }
 
@@ -132,11 +127,11 @@ static Symbol *scope_insert(SemaContext *ctx, const char *name, SymbolKind kind,
 
 // Reports a redeclaration with the line of the first one; a builtin type has no line.
 static void sema_error_redeclaration(SemaContext *ctx, SourceLoc loc, const Symbol *existing_sym) {
-  if (existing_sym->loc.line == 0) {
+  if (existing_sym->loc.offset == NO_LOC.offset) {
     sema_error(ctx, loc, "'%s' is a builtin type and cannot be redeclared", existing_sym->name);
   } else {
-    sema_error(
-      ctx, loc, "Redeclaration of '%s'. Previous declaration at line %u", existing_sym->name, existing_sym->loc.line);
+    uint32_t line = diag_position(&ctx->comp_unit->diags, existing_sym->loc).line;
+    sema_error(ctx, loc, "Redeclaration of '%s'. Previous declaration at line %u", existing_sym->name, line);
   }
 }
 
@@ -1142,12 +1137,13 @@ static bool sema_is_duplicate_literal_field(SemaContext *ctx, const AstExprStruc
   for (uint32_t i = 0; i < index; i++) {
     if (struct_literal->fields[i].name != field->name) continue;
 
+    uint32_t line = diag_position(&ctx->comp_unit->diags, struct_literal->fields[i].loc).line;
     sema_error(ctx,
                field->loc,
                "Duplicate field '%s' in struct literal for '%s'. Previous initialiser at line %u",
                field->name,
                type_display_name(struct_type),
-               struct_literal->fields[i].loc.line);
+               line);
     return true;
   }
 
@@ -1618,15 +1614,18 @@ static Symbol *sema_call_function(SemaContext *ctx, AstExpr *expr) {
   if (func_sym->kind == SYMBOL_LOCAL_VAR && func_sym->type == type_error) return NULL;
 
   if (func_sym->kind != SYMBOL_FUNCTION) {
-    if (func_sym->loc.line == 0) {
+
+    if (func_sym->loc.offset == NO_LOC.offset) {
       sema_error(ctx, expr->loc, "'%s' is a builtin type, not a function", callee_name);
     } else {
+      uint32_t line = diag_position(&ctx->comp_unit->diags, func_sym->loc).line;
+
       sema_error(ctx,
                  expr->loc,
                  "'%s' is %s (declared at line %u), not a function",
                  callee_name,
                  describe_symbol(func_sym),
-                 func_sym->loc.line);
+                 line);
     }
 
     return NULL;
@@ -2715,7 +2714,8 @@ static void sema_check_duplicate_pattern(SemaContext *ctx, const AstStmtMatch *m
   const AstExpr *first = sema_find_pattern(match_stmt, pattern);
   if (!first || first == pattern) return;
 
-  sema_error(ctx, pattern->loc, "Duplicate match case. Previous case at line %u", first->loc.line);
+  uint32_t line = diag_position(&ctx->comp_unit->diags, first->loc).line;
+  sema_error(ctx, pattern->loc, "Duplicate match case. Previous case at line %u", line);
 }
 
 // Types a case pattern, converts it to `value_type` and checks it is not a duplicate.
@@ -2951,12 +2951,13 @@ static bool sema_is_duplicate_field(SemaContext *ctx, const AstDeclStruct *struc
   for (uint32_t i = 0; i < index; i++) {
     if (struct_decl->fields[i].name != field->name) continue;
 
+    uint32_t line = diag_position(&ctx->comp_unit->diags, struct_decl->fields[i].loc).line;
     sema_error(ctx,
                field->loc,
                "Duplicate field '%s' in struct '%s'. Previous declaration at line %u",
                field->name,
                struct_decl->name,
-               struct_decl->fields[i].loc.line);
+               line);
     return true;
   }
 
@@ -3023,12 +3024,13 @@ static bool sema_is_duplicate_variant(SemaContext *ctx, const AstDeclEnum *enum_
   for (uint32_t i = 0; i < index; i++) {
     if (enum_decl->variants[i].name != variant->name) continue;
 
+    uint32_t line = diag_position(&ctx->comp_unit->diags, enum_decl->variants[i].loc).line;
     sema_error(ctx,
                variant->loc,
                "Duplicate variant '%s' of enum '%s'. Previous declaration at line %u",
                variant->name,
                enum_decl->name,
-               enum_decl->variants[i].loc.line);
+               line);
     return true;
   }
 
@@ -3521,12 +3523,14 @@ static Type *sema_type_named(SemaContext *ctx, AstType *ast_type) {
   if (sym->kind == SYMBOL_LOCAL_VAR && sym->type == type_error) return type_error;
 
   if (sym->kind != SYMBOL_TYPE) {
+    uint32_t line = diag_position(&ctx->comp_unit->diags, sym->loc).line;
+
     sema_error(ctx,
                ast_type->loc,
                "'%s' is %s, not a type (declared at line %u)",
                named_ast_type->name,
                describe_symbol(sym),
-               sym->loc.line);
+               line);
     return type_error;
   }
 
@@ -3650,7 +3654,7 @@ static void sema_init_builtins(SemaContext *ctx) {
 #define TYPE_DEFINE(kind, size, ident)                                   \
   if (!type_is_internal(type_##ident)) {                                 \
     const char *name = st_intern(&ctx->comp_unit->intern_table, #ident); \
-    scope_insert(ctx, name, SYMBOL_TYPE, type_##ident, (SourceLoc){0});  \
+    scope_insert(ctx, name, SYMBOL_TYPE, type_##ident, NO_LOC);          \
   }
   TYPES_BUILTIN(TYPE_DEFINE)
 #undef TYPE_DEFINE
@@ -3720,7 +3724,7 @@ void sema_program(SemaContext *ctx, AstProgram *program) {
   }
 
   // Only a valid literal is sure to fit, and nothing reads an invalid one
-  if (ctx->comp_unit->had_error) return;
+  if (ctx->comp_unit->diags.error_count > 0) return;
 
   for (size_t i = 0; i < da_len(ctx->struct_literals); i++) {
     sema_complete_struct_literal(ctx, ctx->struct_literals[i]);

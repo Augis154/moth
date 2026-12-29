@@ -7,15 +7,14 @@
 #include <stddef.h>
 
 typedef struct {
-  Arena *arena;
-  const char *filename;
+  CompilationUnit *comp_unit;
 
   const char *source_end;
 
   const char *token_start;
   const char *current;
 
-  uint32_t line;
+  SourceLoc token_loc;
 } Lexer;
 
 void lexer_init(Lexer *lex, CompilationUnit *comp_unit);

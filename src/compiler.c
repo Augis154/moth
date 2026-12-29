@@ -19,14 +19,15 @@ static void comp_unit_init(CompilationUnit *comp_unit) {
   comp_unit->source_len = 0;
 
   comp_unit->arena = (Arena){0};
+  comp_unit->diags = (DiagContext){0};
 
   st_init(&comp_unit->intern_table, 1024);
   st_init(&comp_unit->type_table, 64);
-
-  comp_unit->had_error = false;
 }
 
 static void comp_unit_free(CompilationUnit *comp_unit) {
+  diag_free(&comp_unit->diags);
+
   if (comp_unit->source) {
     free((void *)comp_unit->source);
     comp_unit->source = NULL;
@@ -43,8 +44,7 @@ static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *f
 
   FILE *file = fopen(filename, "rb");
   if (!file) {
-    fprintf(stderr, "Error: Could not open file '%s'\n", filename);
-    comp_unit->had_error = true;
+    diag_report(&comp_unit->diags, DIAG_ERROR, NO_LOC, "Could not open file '%s'", filename);
     return;
   }
 
@@ -54,9 +54,8 @@ static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *f
   }
 
   if (end_pos < 0 || fseek(file, 0, SEEK_SET) != 0) {
-    fprintf(stderr, "Error: Could not determine size of file '%s'\n", filename);
+    diag_report(&comp_unit->diags, DIAG_ERROR, NO_LOC, "Could not determine size of file '%s'", filename);
     fclose(file);
-    comp_unit->had_error = true;
     return;
   }
 
@@ -66,10 +65,9 @@ static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *f
   assert(buffer != NULL && "Memory allocation failed for source buffer");
 
   if (fread(buffer, 1, file_size, file) != file_size) {
-    fprintf(stderr, "Error: Could not read file '%s'\n", filename);
+    diag_report(&comp_unit->diags, DIAG_ERROR, NO_LOC, "Could not read file '%s'", filename);
     free(buffer);
     fclose(file);
-    comp_unit->had_error = true;
     return;
   }
 
@@ -79,19 +77,21 @@ static void comp_unit_read_source_file(CompilationUnit *comp_unit, const char *f
 
   comp_unit->source = buffer;
   comp_unit->source_len = file_size;
+
+  diag_set_source(&comp_unit->diags, filename, buffer, file_size);
 }
 
 // Compilation pipeline
 
 static bool compile_unit(CompilationUnit *comp_unit, const CompileOptions *options) {
   comp_unit_read_source_file(comp_unit, options->input_path);
-  if (comp_unit->had_error) return false;
+  if (comp_unit->diags.error_count > 0) return false;
 
   Parser parser;
   parser_init(&parser, comp_unit);
 
   AstProgram *program = parse_program(&parser);
-  if (comp_unit->had_error) return false;
+  if (comp_unit->diags.error_count > 0) return false;
 
   // Printed before sema changes the tree, so a program with type errors is shown too
   if (options->print_ast) debug_print_ast_program(program);
@@ -100,7 +100,7 @@ static bool compile_unit(CompilationUnit *comp_unit, const CompileOptions *optio
   sema_init(&sema_ctx, comp_unit);
 
   sema_program(&sema_ctx, program);
-  if (comp_unit->had_error) {
+  if (comp_unit->diags.error_count > 0) {
     sema_free(&sema_ctx);
     return false;
   }

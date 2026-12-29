@@ -23,8 +23,10 @@ typedef struct Type_ Type;
 typedef struct Symbol_ Symbol;
 
 typedef struct {
-  const char *filename;
-  uint32_t line;
+  uint32_t offset; // Bytes from the start of the source
 } SourceLoc;
+
+// For a diagnostic that is not about a place in the source.
+#define NO_LOC ((SourceLoc){UINT32_MAX})
 
 #endif // COMMON_H

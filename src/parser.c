@@ -64,30 +64,26 @@ static const ParseRule *get_rule(TokenKind kind) {
 // Token helpers
 
 // Reports an error at `token` and enters panic mode, which suppresses further errors until synchronize.
-__attribute__((format(printf, 3, 4))) static void error_at(Parser *parser, Token token, const char *format, ...) {
+PRINTF_LIKE(3, 4)
+static void error_at(Parser *parser, Token token, const char *format, ...) {
   if (parser->panic_mode) return;
 
   parser->panic_mode = true;
-  parser->comp_unit->had_error = true;
 
-  fprintf(stderr, "[line %u] Error", token.loc.line);
+  char text[128]; // A longer token is cut off
+  const char *context = NULL;
 
   if (token.kind == TOKEN_EOF) {
-    fprintf(stderr, " at end");
-  } else if (token.kind == TOKEN_ERROR) {
-    // Nothing to print
-  } else {
-    fprintf(stderr, " at '%.*s'", (int)token.lexeme_len, token.lexeme);
+    context = "at end";
+  } else if (token.kind != TOKEN_ERROR) {
+    snprintf(text, sizeof(text), "at '%.*s'", (int)token.lexeme_len, token.lexeme);
+    context = text;
   }
-
-  fprintf(stderr, ": ");
 
   va_list args;
   va_start(args, format);
-  vfprintf(stderr, format, args);
+  diag_vreport(&parser->comp_unit->diags, DIAG_ERROR, token.loc, context, format, args);
   va_end(args);
-
-  fprintf(stderr, "\n");
 }
 
 // Moves to the next token, reporting and skipping lexer error tokens.
