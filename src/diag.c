@@ -3,6 +3,7 @@
 #include "lib/array.h"
 
 #include <stdio.h>
+#include <string.h>
 
 void diag_set_source(DiagContext *ctx, const char *filename, const char *source, size_t length) {
   ctx->filename = filename;
@@ -45,6 +46,20 @@ SourcePos diag_position(const DiagContext *ctx, SourceLoc loc) {
   return (SourcePos){.line = line, .column = column};
 }
 
+static void diag_print_source_line(const DiagContext *ctx, SourceLoc loc, SourcePos pos) {
+  uint32_t line_start = ctx->line_starts[pos.line - 1];
+  int length = (int)strcspn(ctx->source + line_start, "\n");
+
+  fprintf(stderr, "%5u | %.*s\n", pos.line, length, ctx->source + line_start);
+
+  fprintf(stderr, "      | ");
+  for (uint32_t i = line_start; i < loc.offset; i++) {
+    if ((ctx->source[i] & 0xC0) == 0x80) continue;
+    fputc(ctx->source[i] == '\t' ? '\t' : ' ', stderr);
+  }
+  fprintf(stderr, "^\n");
+}
+
 void diag_vreport(DiagContext *ctx, DiagSeverity severity, SourceLoc loc, const char *context, const char *fmt,
                   va_list args) {
 
@@ -63,8 +78,10 @@ void diag_vreport(DiagContext *ctx, DiagSeverity severity, SourceLoc loc, const 
     break;
   }
 
+  SourcePos pos = {0};
+
   if (loc.offset != NO_LOC.offset) {
-    SourcePos pos = diag_position(ctx, loc);
+    pos = diag_position(ctx, loc);
     fprintf(stderr, "%s:%u:%u: ", ctx->filename, pos.line, pos.column);
   }
 
@@ -73,8 +90,11 @@ void diag_vreport(DiagContext *ctx, DiagSeverity severity, SourceLoc loc, const 
   fprintf(stderr, ": ");
 
   vfprintf(stderr, fmt, args);
-
   fprintf(stderr, "\n");
+
+  if (loc.offset != NO_LOC.offset) {
+    diag_print_source_line(ctx, loc, pos);
+  }
 }
 
 void diag_report(DiagContext *ctx, DiagSeverity severity, SourceLoc loc, const char *fmt, ...) {
