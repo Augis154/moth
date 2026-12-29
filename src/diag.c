@@ -58,6 +58,9 @@ void diag_vreport(DiagContext *ctx, DiagSeverity severity, SourceLoc loc, const 
     ctx->warning_count++;
     severity_str = "warning";
     break;
+  case DIAG_NOTE:
+    severity_str = "note";
+    break;
   }
 
   if (loc.offset != NO_LOC.offset) {

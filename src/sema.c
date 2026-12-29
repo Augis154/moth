@@ -23,6 +23,14 @@ static void sema_error(SemaContext *ctx, SourceLoc loc, const char *format, ...)
   va_end(args);
 }
 
+PRINTF_LIKE(3, 4)
+static void sema_note(SemaContext *ctx, SourceLoc loc, const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  diag_vreport(&ctx->comp_unit->diags, DIAG_NOTE, loc, NULL, format, args);
+  va_end(args);
+}
+
 static const char *variable_noun(bool is_const) {
   return is_const ? "constant" : "variable";
 }
@@ -125,13 +133,13 @@ static Symbol *scope_insert(SemaContext *ctx, const char *name, SymbolKind kind,
   return sym;
 }
 
-// Reports a redeclaration with the line of the first one; a builtin type has no line.
+// Reports a redeclaration and points at the first one; a builtin type has no location.
 static void sema_error_redeclaration(SemaContext *ctx, SourceLoc loc, const Symbol *existing_sym) {
   if (existing_sym->loc.offset == NO_LOC.offset) {
     sema_error(ctx, loc, "'%s' is a builtin type and cannot be redeclared", existing_sym->name);
   } else {
-    uint32_t line = diag_position(&ctx->comp_unit->diags, existing_sym->loc).line;
-    sema_error(ctx, loc, "Redeclaration of '%s'. Previous declaration at line %u", existing_sym->name, line);
+    sema_error(ctx, loc, "Redeclaration of '%s'", existing_sym->name);
+    sema_note(ctx, existing_sym->loc, "Previously declared here");
   }
 }
 
@@ -1137,13 +1145,10 @@ static bool sema_is_duplicate_literal_field(SemaContext *ctx, const AstExprStruc
   for (uint32_t i = 0; i < index; i++) {
     if (struct_literal->fields[i].name != field->name) continue;
 
-    uint32_t line = diag_position(&ctx->comp_unit->diags, struct_literal->fields[i].loc).line;
-    sema_error(ctx,
-               field->loc,
-               "Duplicate field '%s' in struct literal for '%s'. Previous initialiser at line %u",
-               field->name,
-               type_display_name(struct_type),
-               line);
+    sema_error(
+      ctx, field->loc, "Duplicate field '%s' in struct literal for '%s'", field->name, type_display_name(struct_type));
+    sema_note(ctx, struct_literal->fields[i].loc, "Previous initialiser is here");
+
     return true;
   }
 
@@ -1188,6 +1193,7 @@ static void sema_struct_literal_field(SemaContext *ctx, AstExprStructLiteral *st
   const TypeField *type_field = type_find_field(struct_type, field_name);
   if (!type_field) {
     sema_error(ctx, field->loc, "Struct '%s' has no field '%s'", type_display_name(struct_type), field_name);
+    sema_note(ctx, struct_type->structure.decl->loc, "'%s' is declared here", type_display_name(struct_type));
     return;
   }
 
@@ -1528,6 +1534,10 @@ static Type *sema_expr_member(SemaContext *ctx, AstExpr *expr) {
   const TypeField *field = type_find_field(object_type, member->member);
   if (!field) {
     sema_error(ctx, expr->loc, "Type '%s' has no field named '%s'", type_display_name(object_type), member->member);
+    // A slice has no declaration to point at
+    if (type_is_struct(object_type) && object_type->structure.decl) {
+      sema_note(ctx, object_type->structure.decl->loc, "'%s' is declared here", type_display_name(object_type));
+    }
     return type_error;
   }
 
@@ -1618,14 +1628,8 @@ static Symbol *sema_call_function(SemaContext *ctx, AstExpr *expr) {
     if (func_sym->loc.offset == NO_LOC.offset) {
       sema_error(ctx, expr->loc, "'%s' is a builtin type, not a function", callee_name);
     } else {
-      uint32_t line = diag_position(&ctx->comp_unit->diags, func_sym->loc).line;
-
-      sema_error(ctx,
-                 expr->loc,
-                 "'%s' is %s (declared at line %u), not a function",
-                 callee_name,
-                 describe_symbol(func_sym),
-                 line);
+      sema_error(ctx, expr->loc, "'%s' is %s, not a function", callee_name, describe_symbol(func_sym));
+      sema_note(ctx, func_sym->loc, "Declared here");
     }
 
     return NULL;
@@ -1662,6 +1666,7 @@ static Symbol *sema_call_instance_method(SemaContext *ctx, AstExpr *expr, AstExp
                "Method '%s' of '%s' does not have a receiver parameter",
                method_sym->name,
                type_display_name(owner_type));
+    sema_note(ctx, method_sym->loc, "Declared here");
     return NULL;
   }
 
@@ -1815,11 +1820,12 @@ static Type *sema_expr_call(SemaContext *ctx, AstExpr *expr) {
 
     sema_error(ctx,
                expr->loc,
-               "Function '%s' expects %s%u arguments, but %u were provided",
+               "Function '%s' expects %s%u arguments, but got %u",
                func_sym->name,
                bound,
                too_few ? required_count : param_count,
                arg_count);
+    sema_note(ctx, func_sym->loc, "Declared here");
 
     sema_call_args(ctx, expr);
     return type_error;
@@ -2280,6 +2286,7 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
 
   if (target->kind == AST_EXPR_IDENTIFIER && target->expr_identifier.symbol->is_const) {
     sema_error(ctx, expr->loc, "Cannot assign to constant '%s'", target->expr_identifier.name);
+    sema_note(ctx, target->expr_identifier.symbol->loc, "Declared here");
     return type_error;
   }
 
@@ -2290,8 +2297,11 @@ static Type *sema_expr_assign(SemaContext *ctx, AstExpr *expr) {
   }
 
   if (!type_can_widen_to(value_type, target_type)) {
-    sema_error(
-      ctx, expr->loc, "Cannot assign '%s' to '%s'", type_display_name(value_type), type_display_name(target_type));
+    sema_error(ctx,
+               assign->value->loc,
+               "Cannot assign '%s' to '%s'",
+               type_display_name(value_type),
+               type_display_name(target_type));
     return type_error;
   }
 
@@ -2521,7 +2531,7 @@ static Type *sema_local_var_storage_type(SemaContext *ctx, AstStmt *stmt, Type *
   } else if (init_type) {
     if (expected_type && !type_can_widen_to(init_type, var_type)) {
       sema_error(ctx,
-                 stmt->loc,
+                 local_var_stmt->init->loc,
                  "Cannot implicitly convert '%s' to '%s'",
                  type_display_name(init_type),
                  type_display_name(var_type));
@@ -2570,7 +2580,7 @@ static void sema_stmt_return(SemaContext *ctx, AstStmt *stmt) {
 
   if (!type_can_widen_to(actual_type, expected_type)) {
     sema_error(ctx,
-               stmt->loc,
+               return_stmt->value ? return_stmt->value->loc : stmt->loc,
                "Function '%s' expects return type '%s', but got incompatible '%s'",
                ctx->current_function->decl_function.name,
                type_display_name(expected_type),
@@ -2637,7 +2647,7 @@ static Type *sema_for_range(SemaContext *ctx, AstStmt *stmt) {
     index_type = type_default(index_type);
   } else {
     sema_error(ctx,
-               stmt->loc,
+               for_stmt->start->loc,
                "A 'for' range needs integers of compatible types, got '%s' and '%s'",
                type_display_name(start_type),
                type_display_name(end_type));
@@ -2656,13 +2666,14 @@ static Type *sema_for_iterable(SemaContext *ctx, AstStmt *stmt) {
   Type *type = sema_expr(ctx, for_stmt->iterable);
   if (!type_is_iterable(type)) {
     if (type != type_error) {
-      sema_error(ctx, stmt->loc, "Cannot iterate over '%s', which is not iterable", type_display_name(type));
+      sema_error(
+        ctx, for_stmt->iterable->loc, "Cannot iterate over '%s', which is not iterable", type_display_name(type));
     }
     return type_error;
   }
 
   if (for_stmt->by_ref && type_is_array(type) && !is_lvalue(for_stmt->iterable)) {
-    sema_error(ctx, stmt->loc, "Cannot take element addresses of a temporary array");
+    sema_error(ctx, for_stmt->iterable->loc, "Cannot take element addresses of a temporary array");
     return type_error;
   }
 
@@ -2714,8 +2725,8 @@ static void sema_check_duplicate_pattern(SemaContext *ctx, const AstStmtMatch *m
   const AstExpr *first = sema_find_pattern(match_stmt, pattern);
   if (!first || first == pattern) return;
 
-  uint32_t line = diag_position(&ctx->comp_unit->diags, first->loc).line;
-  sema_error(ctx, pattern->loc, "Duplicate match case. Previous case at line %u", line);
+  sema_error(ctx, pattern->loc, "Duplicate match case");
+  sema_note(ctx, first->loc, "Previous case is here");
 }
 
 // Types a case pattern, converts it to `value_type` and checks it is not a duplicate.
@@ -2951,13 +2962,8 @@ static bool sema_is_duplicate_field(SemaContext *ctx, const AstDeclStruct *struc
   for (uint32_t i = 0; i < index; i++) {
     if (struct_decl->fields[i].name != field->name) continue;
 
-    uint32_t line = diag_position(&ctx->comp_unit->diags, struct_decl->fields[i].loc).line;
-    sema_error(ctx,
-               field->loc,
-               "Duplicate field '%s' in struct '%s'. Previous declaration at line %u",
-               field->name,
-               struct_decl->name,
-               line);
+    sema_error(ctx, field->loc, "Duplicate field '%s' in struct '%s'", field->name, struct_decl->name);
+    sema_note(ctx, struct_decl->fields[i].loc, "Previously declared here");
     return true;
   }
 
@@ -3024,13 +3030,8 @@ static bool sema_is_duplicate_variant(SemaContext *ctx, const AstDeclEnum *enum_
   for (uint32_t i = 0; i < index; i++) {
     if (enum_decl->variants[i].name != variant->name) continue;
 
-    uint32_t line = diag_position(&ctx->comp_unit->diags, enum_decl->variants[i].loc).line;
-    sema_error(ctx,
-               variant->loc,
-               "Duplicate variant '%s' of enum '%s'. Previous declaration at line %u",
-               variant->name,
-               enum_decl->name,
-               line);
+    sema_error(ctx, variant->loc, "Duplicate variant '%s' of enum '%s'", variant->name, enum_decl->name);
+    sema_note(ctx, enum_decl->variants[i].loc, "Previously declared here");
     return true;
   }
 
@@ -3256,7 +3257,13 @@ static void sema_resolve_function(SemaContext *ctx, AstDecl *decl) {
   }
 
   if (func_decl->is_variadic && required_count != func_decl->param_count) {
-    sema_error(ctx, decl->loc, "Variadic function '%s' cannot have default values", func_decl->name);
+    uint32_t first_default = 0;
+    while (!func_decl->params[first_default].default_value) {
+      first_default++;
+    }
+
+    sema_error(
+      ctx, func_decl->params[first_default].loc, "Variadic function '%s' cannot have default values", func_decl->name);
   }
 
   sym->type->function = (TypeFunction){
@@ -3523,14 +3530,8 @@ static Type *sema_type_named(SemaContext *ctx, AstType *ast_type) {
   if (sym->kind == SYMBOL_LOCAL_VAR && sym->type == type_error) return type_error;
 
   if (sym->kind != SYMBOL_TYPE) {
-    uint32_t line = diag_position(&ctx->comp_unit->diags, sym->loc).line;
-
-    sema_error(ctx,
-               ast_type->loc,
-               "'%s' is %s, not a type (declared at line %u)",
-               named_ast_type->name,
-               describe_symbol(sym),
-               line);
+    sema_error(ctx, ast_type->loc, "'%s' is %s, not a type", named_ast_type->name, describe_symbol(sym));
+    sema_note(ctx, sym->loc, "Declared here");
     return type_error;
   }
 
@@ -3589,7 +3590,9 @@ static Type *sema_type_array(SemaContext *ctx, AstType *ast_type) {
     return type_error;
   }
 
-  return sema_array_of(ctx, array_ast_type->length_expr->loc, elem_type, length);
+  // A bad element type is about the whole type, a bad size about the length
+  SourceLoc loc = type_has_storage(elem_type) ? array_ast_type->length_expr->loc : ast_type->loc;
+  return sema_array_of(ctx, loc, elem_type, length);
 }
 
 static Type *sema_type_slice(SemaContext *ctx, AstType *ast_type) {

@@ -11,6 +11,7 @@
 typedef enum {
   DIAG_ERROR,
   DIAG_WARNING,
+  DIAG_NOTE,
 } DiagSeverity;
 
 typedef struct {
