@@ -96,6 +96,7 @@
   X(TOKEN_RETURN, "return")     \
   X(TOKEN_BREAK, "break")       \
   X(TOKEN_CONTINUE, "continue") \
+  X(TOKEN_DEFER, "defer")       \
                                 \
   X(TOKEN_TRUE, "true")         \
   X(TOKEN_FALSE, "false")       \

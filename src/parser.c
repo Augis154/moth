@@ -110,6 +110,10 @@ static bool check_next(Parser *parser, TokenKind kind) {
   return lexer_get_token(&ahead).kind == kind;
 }
 
+static bool check_variable(Parser *parser) {
+  return check(parser, TOKEN_VAR) || check(parser, TOKEN_CONST);
+}
+
 static bool match(Parser *parser, TokenKind kind) {
   if (!check(parser, kind)) return false;
   advance(parser);
@@ -161,6 +165,7 @@ static bool starts_statement(TokenKind kind) {
   case TOKEN_RETURN:
   case TOKEN_BREAK:
   case TOKEN_CONTINUE:
+  case TOKEN_DEFER:
     return true;
 
   default:
@@ -1292,6 +1297,25 @@ static AstStmt *parse_stmt_continue(Parser *parser) {
   return stmt;
 }
 
+// 'defer' statement  -- not a declaration or another 'defer'
+static AstStmt *parse_stmt_defer(Parser *parser) {
+  SourceLoc start_loc = parser->current.loc;
+
+  expect(parser, TOKEN_DEFER);
+
+  if (check_variable(parser) || check(parser, TOKEN_DEFER)) {
+    error_at(parser, parser->current, "'defer' cannot be followed by a declaration or another 'defer'.");
+    return NULL;
+  }
+
+  AstStmt *body = parse_stmt(parser);
+  if (!body) return NULL;
+
+  AstStmt *stmt = ast_stmt_new(&parser->comp_unit->arena, AST_STMT_DEFER, start_loc);
+  stmt->stmt_defer.body = body;
+  return stmt;
+}
+
 // 'if' expression block [ 'else' ( block | if ) ]
 static AstStmt *parse_stmt_if(Parser *parser) {
   SourceLoc start_loc = parser->current.loc;
@@ -1439,8 +1463,13 @@ static bool parse_match_case(Parser *parser, AstStmtMatchCase *match_case) {
 
   if (!consume(parser, TOKEN_FAT_ARROW, "Expected '=>' after match pattern.")) return false;
 
-  if (check(parser, TOKEN_VAR) || check(parser, TOKEN_CONST)) {
+  if (check_variable(parser)) {
     error_at(parser, parser->current, "A match case cannot be a declaration.");
+    return false;
+  }
+
+  if (check(parser, TOKEN_DEFER)) {
+    error_at(parser, parser->current, "A 'defer' in a match case needs braces.");
     return false;
   }
 
@@ -1502,7 +1531,7 @@ static AstStmt *parse_stmt_match(Parser *parser) {
   return stmt;
 }
 
-// statement := block | local_var | return | break | continue | if | while | for | match | expression ';'
+// statement := block | local_var | return | break | continue | defer | if | while | for | match | expression ';'
 AstStmt *parse_stmt(Parser *parser) {
   switch (parser->current.kind) {
   case TOKEN_LBRACE:
@@ -1534,6 +1563,8 @@ AstStmt *parse_stmt(Parser *parser) {
     return parse_stmt_break(parser);
   case TOKEN_CONTINUE:
     return parse_stmt_continue(parser);
+  case TOKEN_DEFER:
+    return parse_stmt_defer(parser);
 
   case TOKEN_IF:
     return parse_stmt_if(parser);

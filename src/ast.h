@@ -260,6 +260,7 @@ typedef enum {
   AST_STMT_RETURN,
   AST_STMT_BREAK,
   AST_STMT_CONTINUE,
+  AST_STMT_DEFER,
 
   AST_STMT_IF,
   AST_STMT_WHILE,
@@ -289,6 +290,10 @@ typedef struct {
 typedef struct {
   AstExpr *value;
 } AstStmtReturn;
+
+typedef struct {
+  AstStmt *body;
+} AstStmtDefer;
 
 typedef struct {
   AstExpr *condition;
@@ -342,6 +347,7 @@ struct AstStmt_ {
     AstStmtLocalVar stmt_local_var;
 
     AstStmtReturn stmt_return;
+    AstStmtDefer stmt_defer;
 
     AstStmtIf stmt_if;
     AstStmtWhile stmt_while;

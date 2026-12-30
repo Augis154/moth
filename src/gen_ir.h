@@ -9,11 +9,12 @@
 
 #include <stdbool.h>
 
-typedef struct LoopLabels_ {
+typedef struct Loop_ {
   IrLabel continue_label;
   IrLabel break_label;
-  struct LoopLabels_ *parent;
-} LoopLabels;
+  uint32_t defer_mark;
+  struct Loop_ *parent;
+} Loop;
 
 typedef struct {
   Arena arena; // Holds the module and what it points to, apart from interned strings
@@ -29,7 +30,10 @@ typedef struct {
   IrDataId *symbol_to_data; // Globals
   IrInstr *entry_allocs;
 
-  LoopLabels *current_loop;
+  AstStmt **deferred_stmts;
+  uint32_t deferred_depth; // How many deferred statements are being emitted, one inside another
+
+  Loop *current_loop;
   bool block_terminated;
 } IrGenContext;
 

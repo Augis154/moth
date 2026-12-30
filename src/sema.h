@@ -65,6 +65,7 @@ typedef struct {
 
   uint32_t next_symbol_id;
   uint32_t loop_depth;
+  bool in_defer;
 
   AstExpr **struct_literals;    // Completed once every default value is typed
   PendingArray *pending_arrays; // Checked for their size once every struct is laid out

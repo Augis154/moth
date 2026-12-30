@@ -143,7 +143,7 @@
       "patterns": [
         {
           "name": "keyword.control.moth",
-          "match": "\\b(if|else|while|for|in|match|case|return|break|continue)\\b"
+          "match": "\\b(if|else|while|for|in|match|case|return|break|continue|defer)\\b"
         },
         {
           "name": "keyword.operator.cast.moth",

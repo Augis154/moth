@@ -2578,6 +2578,11 @@ static void sema_stmt_local_var(SemaContext *ctx, AstStmt *stmt) {
 static void sema_stmt_return(SemaContext *ctx, AstStmt *stmt) {
   AstStmtReturn *return_stmt = &stmt->stmt_return;
 
+  if (ctx->in_defer) {
+    sema_error(ctx, stmt->loc, "'return' statement not allowed in a 'defer' block");
+    return;
+  }
+
   Type *expected_type = ctx->current_function->symbol->type->function.return_type;
   Type *actual_type = type_void;
 
@@ -2602,14 +2607,31 @@ static void sema_stmt_return(SemaContext *ctx, AstStmt *stmt) {
 
 static void sema_stmt_break(SemaContext *ctx, AstStmt *stmt) {
   if (ctx->loop_depth == 0) {
-    sema_error(ctx, stmt->loc, "'break' statement not within a loop");
+    const char *reason = ctx->in_defer ? "cannot leave a 'defer' block" : "not within a loop";
+    sema_error(ctx, stmt->loc, "'break' statement %s", reason);
   }
 }
 
 static void sema_stmt_continue(SemaContext *ctx, AstStmt *stmt) {
   if (ctx->loop_depth == 0) {
-    sema_error(ctx, stmt->loc, "'continue' statement not within a loop");
+    const char *reason = ctx->in_defer ? "cannot leave a 'defer' block" : "not within a loop";
+    sema_error(ctx, stmt->loc, "'continue' statement %s", reason);
   }
+}
+
+static void sema_stmt_defer(SemaContext *ctx, AstStmt *stmt) {
+  AstStmtDefer *defer_stmt = &stmt->stmt_defer;
+
+  bool prev_in_defer = ctx->in_defer;
+  ctx->in_defer = true;
+
+  uint32_t loop_depth = ctx->loop_depth;
+  ctx->loop_depth = 0;
+
+  sema_stmt(ctx, defer_stmt->body);
+
+  ctx->in_defer = prev_in_defer;
+  ctx->loop_depth = loop_depth;
 }
 
 static void sema_condition(SemaContext *ctx, AstExpr *condition, const char *keyword) {
@@ -2825,6 +2847,8 @@ void sema_stmt(SemaContext *ctx, AstStmt *stmt) {
     return sema_stmt_break(ctx, stmt);
   case AST_STMT_CONTINUE:
     return sema_stmt_continue(ctx, stmt);
+  case AST_STMT_DEFER:
+    return sema_stmt_defer(ctx, stmt);
 
   case AST_STMT_IF:
     return sema_stmt_if(ctx, stmt);
@@ -3440,6 +3464,7 @@ static bool stmt_is_terminating(const AstStmt *stmt) {
   case AST_STMT_LOCAL_VAR:
   case AST_STMT_BREAK:
   case AST_STMT_CONTINUE:
+  case AST_STMT_DEFER:
   case AST_STMT_WHILE:
   case AST_STMT_FOR:
   case AST_STMT_INVALID:
@@ -3683,6 +3708,7 @@ void sema_init(SemaContext *ctx, CompilationUnit *comp_unit) {
   ctx->scope_depth = 0;
   ctx->next_symbol_id = 1;
   ctx->loop_depth = 0;
+  ctx->in_defer = false;
   ctx->current_function = NULL;
   ctx->struct_literals = NULL;
   ctx->pending_arrays = NULL;

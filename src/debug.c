@@ -320,6 +320,10 @@ static void print_stmt(AstStmt *stmt, int depth) {
   case AST_STMT_CONTINUE:
     printf("Continue Statement\n");
     return;
+  case AST_STMT_DEFER:
+    printf("Defer Statement\n");
+    print_labeled_stmt(depth + 1, "Body", stmt->stmt_defer.body);
+    return;
 
   case AST_STMT_IF:
     printf("If Statement:\n");

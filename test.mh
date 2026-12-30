@@ -64,8 +64,14 @@ fn main(): i64 {
     case _ => printf("Default color\n".ptr);
   }
 
-  # var invalid_color = 10 as Color;
-  # invalid_color.to_hex(); # Will trap at runtime
+  var x: i64 = 42;
+  var y: i64 = 100;
+
+  defer printf("deferred: x = %lld, y = %lld\n".ptr, x, y);
+  printf("x = %lld, y = %lld\n".ptr, x, y);
+
+  x = 10;
+  y = 20;
 
   return 0;
 }

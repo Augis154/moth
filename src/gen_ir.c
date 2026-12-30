@@ -161,7 +161,8 @@ static IrLabel new_label(IrGenContext *ctx) {
 static void bind_symbol_slot(IrGenContext *ctx, Symbol *sym, IrReg slot) {
   assert(sym != NULL && "cannot map NULL symbol");
   assert(sym->id < da_len(ctx->symbol_to_slot) && "symbol id outside the slot table");
-  assert(ctx->symbol_to_slot[sym->id].id == IR_NULL_REG.id && "symbol is already mapped");
+  // Each copy of a deferred statement binds its locals again
+  assert((ctx->deferred_depth > 0 || ctx->symbol_to_slot[sym->id].id == IR_NULL_REG.id) && "symbol is already mapped");
 
   ctx->symbol_to_slot[sym->id] = slot;
 }
@@ -922,15 +923,34 @@ static IrReg emit_expr(IrGenContext *ctx, AstExpr *expr) {
 
 static void emit_stmt(IrGenContext *ctx, AstStmt *stmt);
 
+// Emits the deferred statements above `mark`, last first, leaving them pending for other exits.
+static void emit_deferred(IrGenContext *ctx, uint32_t mark) {
+  for (uint32_t i = da_len(ctx->deferred_stmts); i > mark; i--) {
+    AstStmt *deferred_stmt = ctx->deferred_stmts[i - 1];
+    ctx->deferred_depth++;
+    emit_stmt(ctx, deferred_stmt);
+    ctx->deferred_depth--;
+  }
+}
+
 static void emit_stmt_block(IrGenContext *ctx, AstStmt *stmt) {
   assert(stmt && "emit_stmt_block: stmt is NULL");
 
   AstStmtBlock *block_stmt = &stmt->stmt_block;
 
+  uint32_t defer_mark = da_len(ctx->deferred_stmts);
+
   for (uint32_t i = 0; i < block_stmt->stmt_count; i++) {
     AstStmt *inner_stmt = block_stmt->stmts[i];
     emit_stmt(ctx, inner_stmt);
+
+    if (ctx->block_terminated) break;
   }
+
+  if (!ctx->block_terminated) {
+    emit_deferred(ctx, defer_mark);
+  }
+  da_set_len(ctx->deferred_stmts, defer_mark);
 }
 
 static void emit_stmt_expression(IrGenContext *ctx, AstStmt *stmt) {
@@ -966,7 +986,16 @@ static void emit_stmt_local_var(IrGenContext *ctx, AstStmt *stmt) {
 static void emit_stmt_return(IrGenContext *ctx, AstStmt *stmt) {
   assert(stmt && "emit_stmt_return: stmt is NULL");
 
-  IrReg value = emit_expr(ctx, stmt->stmt_return.value);
+  AstExpr *value_expr = stmt->stmt_return.value;
+  IrReg value = emit_expr(ctx, value_expr);
+
+  if (value_expr && type_is_aggregate(value_expr->type) && da_len(ctx->deferred_stmts) > 0) {
+    IrReg slot = queue_entry_alloc(ctx, value_expr->type);
+    emit_store(ctx, value, slot, value_expr->type);
+    value = slot;
+  }
+
+  emit_deferred(ctx, 0);
 
   emit_ir_instr(ctx, IR_OP_RETURN, .arg1 = value);
 }
@@ -975,6 +1004,8 @@ static void emit_stmt_break(IrGenContext *ctx, AstStmt *stmt) {
   UNUSED(stmt);
   assert(ctx->current_loop && "emit_stmt_break: break statement not within a loop");
 
+  emit_deferred(ctx, ctx->current_loop->defer_mark);
+
   emit_ir_instr(ctx, IR_OP_JUMP, .target = ctx->current_loop->break_label);
 }
 
@@ -982,7 +1013,15 @@ static void emit_stmt_continue(IrGenContext *ctx, AstStmt *stmt) {
   UNUSED(stmt);
   assert(ctx->current_loop && "emit_stmt_continue: continue statement not within a loop");
 
+  emit_deferred(ctx, ctx->current_loop->defer_mark);
+
   emit_ir_instr(ctx, IR_OP_JUMP, .target = ctx->current_loop->continue_label);
+}
+
+static void emit_stmt_defer(IrGenContext *ctx, AstStmt *stmt) {
+  assert(stmt && "emit_stmt_defer: stmt is NULL");
+
+  da_append(ctx->deferred_stmts, stmt->stmt_defer.body);
 }
 
 static void emit_stmt_if(IrGenContext *ctx, AstStmt *stmt) {
@@ -1023,12 +1062,13 @@ static void emit_stmt_while(IrGenContext *ctx, AstStmt *stmt) {
   IrLabel body_label = new_label(ctx);
   IrLabel end_label = new_label(ctx);
 
-  LoopLabels loop_labels = {
+  Loop loop = {
     .continue_label = start_label,
     .break_label = end_label,
+    .defer_mark = da_len(ctx->deferred_stmts),
     .parent = ctx->current_loop,
   };
-  ctx->current_loop = &loop_labels;
+  ctx->current_loop = &loop;
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = start_label);
   IrReg condition = emit_expr(ctx, while_stmt->condition);
@@ -1039,7 +1079,7 @@ static void emit_stmt_while(IrGenContext *ctx, AstStmt *stmt) {
   emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
-  ctx->current_loop = loop_labels.parent;
+  ctx->current_loop = loop.parent;
 }
 
 static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
@@ -1055,12 +1095,13 @@ static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
   IrLabel step_label = new_label(ctx);
   IrLabel end_label = new_label(ctx);
 
-  LoopLabels loop_labels = {
+  Loop loop = {
     .continue_label = step_label,
     .break_label = end_label,
+    .defer_mark = da_len(ctx->deferred_stmts),
     .parent = ctx->current_loop,
   };
-  ctx->current_loop = &loop_labels;
+  ctx->current_loop = &loop;
 
   // The cursor walks from `first` to `end`: the counter of a range, or the address of an element
   IrType cursor_type;
@@ -1119,7 +1160,7 @@ static void emit_stmt_for(IrGenContext *ctx, AstStmt *stmt) {
   emit_ir_instr(ctx, IR_OP_JUMP, .target = start_label);
 
   emit_ir_instr(ctx, IR_OP_LABEL, .target = end_label);
-  ctx->current_loop = loop_labels.parent;
+  ctx->current_loop = loop.parent;
 }
 
 static void emit_stmt_match(IrGenContext *ctx, AstStmt *stmt) {
@@ -1180,6 +1221,8 @@ static void emit_stmt(IrGenContext *ctx, AstStmt *stmt) {
     return emit_stmt_break(ctx, stmt);
   case AST_STMT_CONTINUE:
     return emit_stmt_continue(ctx, stmt);
+  case AST_STMT_DEFER:
+    return emit_stmt_defer(ctx, stmt);
 
   case AST_STMT_IF:
     return emit_stmt_if(ctx, stmt);
@@ -1393,6 +1436,9 @@ void gen_ir_init(IrGenContext *ctx, uint32_t symbol_count) {
   ctx->block_terminated = false;
 
   ctx->entry_allocs = NULL;
+  ctx->deferred_stmts = NULL;
+  ctx->deferred_depth = 0;
+
   ctx->symbol_to_slot = NULL;
   da_set_len(ctx->symbol_to_slot, symbol_count);
   for (size_t i = 0; i < da_len(ctx->symbol_to_slot); i++) {
@@ -1427,6 +1473,7 @@ void gen_ir_free(IrGenContext *ctx) {
   da_free(ctx->symbol_to_slot);
   da_free(ctx->symbol_to_data);
   da_free(ctx->entry_allocs);
+  da_free(ctx->deferred_stmts);
 
   st_free(&ctx->const_data);
   arena_free(&ctx->arena);
